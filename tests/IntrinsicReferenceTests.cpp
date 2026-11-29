@@ -88,7 +88,7 @@ TEST(reference_breaks_are_respected)
     ref.initialize(tri, Contour(tri, r, {1}));
     CHECK(!ref.curves().empty());
     const IntrinsicReference start = ref;
-    const auto velocity = [&](const SurfacePoint &p, double t) { return springls_test::TangentToLayout(tri, p.face, Vec3d(2, 0, 0)) * (t < 0.5 ? 1.0 : -1.0); };
+    const auto velocity = [&](const SurfacePoint &p, double t) -> Vec2d { return springls_test::TangentToLayout(tri, p.face, Vec3d(2, 0, 0)) * (t < 0.5 ? 1.0 : -1.0); };
     ref.advance(tri, velocity, 0.0, 1.0, 0.7, {0.5});
     CHECK(MaxMovement(tri, ref, start) < 1e-6 * tri.meanEdgeLength());
 }

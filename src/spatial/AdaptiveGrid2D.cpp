@@ -872,7 +872,9 @@ void AdaptiveGrid2D::evolveLabeled(int iterations, float curvatureWeight, float 
                         }
                     }
                     if (!alone || m == 0) continue;
-                    std::sort(around.begin(), around.begin() + m);
+            // Insertion sort: at most 8 labels (std::sort here trips GCC -Warray-bounds false positives).
+            for (int x = 1; x < m; x++)
+                for (int y = x; y > 0 && around[y - 1] > around[y]; y--) std::swap(around[y - 1], around[y]);
                     int bestLabel = around[0], bestCount = 0;
                     for (int x = 0; x < m;) {
                         int y = x;

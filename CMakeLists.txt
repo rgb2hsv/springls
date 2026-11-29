@@ -82,6 +82,9 @@ if(NOT EXISTS ${SPRINGLS_MOPT_DIR}/CMakeLists.txt OR NOT EXISTS ${SPRINGLS_MOPT_
 		"'git submodule update --init external/meshlet-optimizer' and 'git -C external/meshlet-optimizer submodule update --init'.")
 endif()
 add_subdirectory(${SPRINGLS_MOPT_DIR} ${CMAKE_BINARY_DIR}/meshlet-optimizer EXCLUDE_FROM_ALL)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+	target_compile_options(mopt_core PRIVATE -w)  # third-party; GCC 15 raises a -Wfree-nonheap-object false positive in it
+endif()
 file(GLOB SPRINGLS_LOD_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/lod/mopt/*.cpp)
 add_library(springls_lod STATIC ${SPRINGLS_LOD_SOURCES})
 target_include_directories(springls_lod PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

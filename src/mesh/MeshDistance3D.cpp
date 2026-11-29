@@ -58,6 +58,7 @@ bool MeshDistance3D::build(const Points3 &positions, const std::vector<std::arra
         face.lo = corners[0].cwiseMin(corners[1]).cwiseMin(corners[2]);
         face.hi = corners[0].cwiseMax(corners[1]).cwiseMax(corners[2]);
         face.normal = cross / area2;
+        face.edgeNormal.fill(Vec3::Zero());  // set once every face is known (below)
         for (int i = 0; i < 3; i++) {
             const Vec3 e1 = corners[(i + 1) % 3] - corners[i];
             const Vec3 e2 = corners[(i + 2) % 3] - corners[i];

@@ -279,7 +279,7 @@ bool Session::step()
     const LoopScenario &scenario = mScenario;
     const IntrinsicSpringls::Schedule schedule = scenario.schedule();
     const IntrinsicTriangulation &tri = mSim->triangulation();
-    mReference.advance(tri, [&](const SurfacePoint &p, double t) { return scenario.velocity(tri, p, t) * static_cast<double>(schedule.weight(t)); }, before,
+    mReference.advance(tri, [&](const SurfacePoint &p, double t) -> Vec2d { return scenario.velocity(tri, p, t) * static_cast<double>(schedule.weight(t)); }, before,
                        mSim->time(), 0.25 * lengthScale(), {0.5 * scenario.period()});
     return !mComplete;
 }
