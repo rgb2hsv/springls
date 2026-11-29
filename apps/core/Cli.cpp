@@ -124,6 +124,10 @@ std::unique_ptr<argparse::ArgumentParser> MakeParser(const Demo &demo, bool with
         .implicit_value(true)
         .help("draw springl capsules instead of springls (the default when a DoubleWeave method runs)");
     p.add_argument("--no-capsules").default_value(false).implicit_value(true).help("draw springls, not capsules, for DoubleWeave too");
+    p.add_argument("--sticky")
+        .default_value(false)
+        .implicit_value(true)
+        .help("draw sticky springls: each constellation's springls stitched into a mesh at the end of every step (the springls themselves are not drawn)");
     p.add_argument("--zoom").scan<'g', float>().help("initial view zoom (0: the default pose's; sphere: a factor on the first framing)");
     p.add_argument("--checkpoint-at")
         .default_value(std::vector<double>{})
@@ -277,6 +281,7 @@ constexpr FlagRule kFlagRules[] = {
     {"--particles", false, true, false, false},
     {"--capsules", false, true, false, false},
     {"--no-capsules", false, true, false, false},
+    {"--sticky", false, true, false, false},
     {"--zoom", false, true, false, true},
     {"--checkpoint-at", true, true, false, false},
     {"--checkpoint-dir", true, true, false, false},
@@ -730,6 +735,7 @@ bool ParseInvocation(const Demo &demo, int argc, const char *const argv[], Invoc
         out.particles = args.flag("--particles");
         out.capsules = args.flag("--capsules");
         out.noCapsules = args.flag("--no-capsules");
+        out.sticky = args.flag("--sticky");
         out.zoom = args.get<float>("--zoom").value_or(0.0f);
     }
     return true;

@@ -40,7 +40,7 @@ struct Invocation {
     std::string font;
     // 3D Enright view
     std::string hide;
-    bool particles = false, capsules = false, noCapsules = false;
+    bool particles = false, capsules = false, noCapsules = false, sticky = false;
     float zoom = 0.0f;
     // mesh scenario
     std::string matcap;

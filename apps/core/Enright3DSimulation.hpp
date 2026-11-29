@@ -6,6 +6,7 @@
 #include <lod/TriangleSurface3D.hpp>
 #include <scenarios/EnrightTest3D.hpp>
 #include <spatial/AdaptiveGrid3D.hpp>
+#include <springl/StickySpringls3D.hpp>
 
 #include <memory>
 #include <vector>
@@ -29,6 +30,9 @@ struct RunSnapshot {
     std::shared_ptr<const springls::TriangleSurface> trackedMesh;
     // ... and its fold-over / overlap check, per triangle of trackedMesh (null unless the check is on).
     std::shared_ptr<const springls::MeshCheck> trackedCheck;
+    // Sticky springls: the springls stitched at the end of the step (null unless enabled), and the time it took.
+    std::shared_ptr<const springls::StickySpringls> sticky;
+    double stickyMs = 0.0;
     springls::EnrightMetrics3D metrics;
     uint64_t iteration = 0;
     uint64_t substeps = 0;  // advection sub-steps so far
@@ -63,6 +67,10 @@ public:
     const springls::EnrightMetrics3D &initial() const { return mInitial; }
     const springls::EnrightMetrics3D &current() const { return mCurrent; }
     RunSnapshot snapshot() const;
+    // Sticky springls: when enabled, the springls are stitched into a mesh at the very end of every step (after
+    // advection, relaxation, fill and contraction), and now. The springls themselves are never changed.
+    void setSticky(bool enabled, const springls::StickyOptions &options);
+    const springls::StickySpringls *sticky() const { return mSticky.get(); }
 
     const Entry &entry() const override { return mEntry; }
     bool init(std::string &error) override;
@@ -90,5 +98,10 @@ private:
     std::unique_ptr<springls::SpringLevelSet3D> mSim;
     springls::EnrightMetrics3D mInitial, mCurrent;
     bool mComplete = false;
+    bool mStickyEnabled = false;
+    springls::StickyOptions mStickyOptions;
+    std::shared_ptr<const springls::StickySpringls> mSticky;
+    double mStickyMs = 0.0;
+    void updateSticky();
 };
 }  // namespace toybox

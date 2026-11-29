@@ -35,7 +35,20 @@ struct Visibility {
     float capsuleRadius = springls::SpringLevelSet3D::Tuning().fillDistance;
     // Mesh tracking: the tracked mesh (true) or the iso-surface, either matcap shaded with its wireframe over it.
     bool trackedSurface = true;
+    // Sticky springls: the springls stitched into a mesh at the end of each step, leaving them unchanged; each
+    // DoubleWeave constellation stitches on its own (no welds between constellations).
+    // Vertexes within 2 capsuleRadius of an edge on a neighboring springl correspond; oppositely wound edge pairs
+    // whose projections overlap by more than stickyOverlap of the longer edge weld at their midpoints. Drawn in
+    // place of every springl layer (the originals are hidden), per constellation as primal / dual select:
+    // watertight regions in green, the rest in the constellation's springl color, with the mesh's wireframe.
+    bool sticky = false;
+    float stickyOverlap = 0.5f;
 };
+
+// Sticky springl options from the view settings (welding within twice the capsule radius; every constellation, each on its own).
+springls::StickyOptions StickyOptionsOf(const Visibility &visibility);
+// Turns sticky springls on or off in every run of the experiment (stitched at the end of each step).
+void ApplySticky(Experiment &experiment, const Visibility &visibility);
 
 // Orthographic orbit camera shared by all panels. The domain is mapped to a unit cube about the
 // origin; yaw / pitch rotate it, pan moves it in the view plane, and zoom scales the view.
@@ -66,7 +79,7 @@ class Renderer
 {
 public:
     static constexpr float kPanelMargin = 30.0f;
-    static constexpr float kHeaderHeight = 175.0f;
+    static constexpr float kHeaderHeight = 197.0f;  // title and 8 lines (the last two: sticky springls)
 
     Renderer();
     ~Renderer();
@@ -87,6 +100,8 @@ public:
     // size is viewWidth x viewHeight. `status` is appended to the time line of unfinished runs.
     void draw(const ExperimentSnapshot &experiment, const Visibility &visibility, const OrbitCamera &camera, const Rect &bounds, float viewWidth,
               float viewHeight, float devicePixelRatio, const std::string &status);
+    // The sticky springls mesh of panel i as last drawn (null when sticky springls are off or not drawn yet).
+    const springls::StickySpringls *stickyMesh(size_t panel) const;
 
 private:
     struct Impl;
@@ -94,7 +109,8 @@ private:
 };
 
 // Renders the panels (no GUI widgets) into an offscreen framebuffer and saves numbered PNGs:
-// <directory>/frame_000000.png, frame_000001.png, ... Existing frames are never overwritten: if
+// <directory>/frame_000000.png, frame_000001.png, ... With sticky springls on, each frame also saves
+// every run's sticky mesh as <directory>/sticky_<method>_000000.ply, ... Existing frames are never overwritten: if
 // the requested directory already has files, init() records into the first free sibling
 // <directory>_001, <directory>_002, ... instead.
 class FrameRecorder

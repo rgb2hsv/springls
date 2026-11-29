@@ -6,6 +6,7 @@
 #include <springl/AdaptiveSpringLevelSet3D.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
@@ -43,6 +44,7 @@ bool Enright3DSimulation::init(std::string &error)
     mInitial = MeasureEnright(*mSim, mConfig);
     mCurrent = mInitial;
     mComplete = mSim->isScheduleComplete();
+    updateSticky();
     return true;
 }
 
@@ -65,6 +67,7 @@ bool Enright3DSimulation::resume(const std::filesystem::path &stateFile, std::st
               << mSim->getIteration() << ")" << std::endl;
     mCurrent = MeasureEnright(*mSim, mConfig);
     mComplete = mSim->isScheduleComplete();
+    updateSticky();
     return true;
 }
 
@@ -72,7 +75,31 @@ bool Enright3DSimulation::step()
 {
     mComplete = !mSim->step();
     mCurrent = MeasureEnright(*mSim, mConfig);
+    // Last: the step (advection, relaxation, fill, contraction) is complete.
+    updateSticky();
     return !mComplete;
+}
+
+void Enright3DSimulation::setSticky(bool enabled, const StickyOptions &options)
+{
+    const bool same = enabled == mStickyEnabled && options.capsuleRadius == mStickyOptions.capsuleRadius && options.minOverlap == mStickyOptions.minOverlap &&
+                      options.constellation == mStickyOptions.constellation && options.avoidFoldsAndOverlaps == mStickyOptions.avoidFoldsAndOverlaps &&
+                      options.foldDegrees == mStickyOptions.foldDegrees;
+    mStickyEnabled = enabled;
+    mStickyOptions = options;
+    if (!same || (enabled && !mSticky)) updateSticky();
+}
+
+void Enright3DSimulation::updateSticky()
+{
+    if (!mStickyEnabled || !mSim || method() == Method3D::MeshTracking) {
+        mSticky.reset();
+        mStickyMs = 0.0;
+        return;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    mSticky = std::make_shared<const StickySpringls>(StitchSpringls(mSim->getManifold(), mStickyOptions));
+    mStickyMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
 bool Enright3DSimulation::saveCheckpoint(const std::filesystem::path &dir, double t, std::string &error) const
@@ -159,6 +186,8 @@ RunSnapshot Enright3DSimulation::snapshot() const
         r.trackedMesh = std::make_shared<const TriangleSurface>(tracking->mesh());
         r.trackedCheck = tracking->meshCheck();
     }
+    r.sticky = mSticky;
+    r.stickyMs = mStickyMs;
     r.metrics = mCurrent;
     r.iteration = mSim->getIteration();
     r.substeps = mSim->getAdvectionSubstepCount();

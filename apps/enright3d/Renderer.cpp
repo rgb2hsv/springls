@@ -5,6 +5,7 @@
 #include "GL.hpp"
 
 #include <dweave/DweaveLevelSet3D.hpp>
+#include <springl/StickySpringls3D.hpp>
 
 #include "nanovg.hpp"
 #define NANOVG_GL3 1  // the implementation is in common/NanovgGl.cpp
@@ -27,7 +28,9 @@
 #include <map>
 #include <utility>
 #include <cstdio>
+#include <fstream>
 #include <iomanip>
+#include <memory>
 #include <sstream>
 
 namespace enright3d
@@ -68,6 +71,8 @@ const Vec3 kBadColor(0.9f, 0.1f, 0.1f);       // tracked mesh triangles that fol
 const Vec3 kTrackedTint(0.36f, 0.72f, 0.42f);  // the tracked mesh's surface (matcap tinted green)
 const Vec3 kTrackedWireColor(0.66f, 0.68f, 0.70f);  // its wireframe, lighter than the iso-surface's
 constexpr float kWirePixels = 1.0f;
+const Vec3 kStickyClosedTint(0.36f, 0.72f, 0.42f);  // sticky springl regions that close up (watertight)
+const Vec3 kStickyWireColor(0.25f, 0.25f, 0.28f);
 
 
 // Colors from the toybox palette (common/Palette.hpp), shared by every window: springls (tints of the
@@ -377,7 +382,12 @@ struct RunGeometry {
     uint64_t generation = 0, iteration = 0;
     float springlScale = -1.0f, capsuleRadius = -1.0f;
     bool capsules = false, valid = false;
+    const StickySpringls *stickySource = nullptr;  // the run's sticky springls the buffers were built from
     GpuMesh iso, isoWire, tracked, trackedWire, trackedBad, trackedBadWire;
+    // Sticky springls per constellation: closed (watertight) and open regions, and the mesh's wireframe.
+    std::array<GpuMesh, kConstellationCount> stickyClosed, stickyOpen, stickyWire;
+    std::string stickySummary;  // header line (empty when sticky springls are off)
+    std::shared_ptr<const StickySpringls> stickyMesh;  // the stitched mesh (null when off), from the run snapshot
     std::array<GpuMesh, kConstellationCount> springls, capsuleMeshes, particles;
 
     void release()
@@ -388,6 +398,11 @@ struct RunGeometry {
         trackedWire.release();
         trackedBad.release();
         trackedBadWire.release();
+        for (size_t w = 0; w < kConstellationCount; w++) {
+            stickyClosed[w].release();
+            stickyOpen[w].release();
+            stickyWire[w].release();
+        }
         for (size_t w = 0; w < kConstellationCount; w++) {
             springls[w].release();
             capsuleMeshes[w].release();
@@ -400,7 +415,7 @@ struct RunGeometry {
     {
         const Manifold3D &m = run.manifold;
         if (valid && generation == experiment.generation && iteration == run.iteration && springlScale == visibility.springlScale &&
-            capsules == visibility.capsules && (!capsules || capsuleRadius == visibility.capsuleRadius)) {
+            capsules == visibility.capsules && (!capsules || capsuleRadius == visibility.capsuleRadius) && stickySource == run.sticky.get()) {
             return;
         }
         generation = experiment.generation;
@@ -408,6 +423,7 @@ struct RunGeometry {
         springlScale = visibility.springlScale;
         capsules = visibility.capsules;
         capsuleRadius = visibility.capsuleRadius;
+        stickySource = run.sticky.get();
         valid = true;
 
         // Iso-surface (quads split in two), smooth shaded, and its edges for the wireframe.
@@ -493,11 +509,57 @@ struct RunGeometry {
             capsuleMeshes[w].upload(caps[w]);
             particles[w].upload(points[w]);
         }
+        updateSticky(run);
+    }
+
+    // Uploads the run's sticky springls (stitched by the simulation at the end of its step), if any.
+    void updateSticky(const RunSnapshot &run)
+    {
+        stickySummary.clear();
+        stickyMesh = run.sticky;
+        std::array<Vertexes, kConstellationCount> closed, open, wire;
+        if (stickyMesh) {
+            const Manifold3D &m = run.manifold;
+            const bool tagged = m.springlConstellations.size() == m.springlCount();
+            const StickySpringls &s = *stickyMesh;
+            const double ms = run.stickyMs;
+            // Area-weighted vertex normals over the welded mesh, so stitched regions shade smoothly.
+            Points3 normals(s.vertexes.size(), Vec3::Zero());
+            for (const auto &t : s.triangles) {
+                const Vec3 n = (s.vertexes[t[1]] - s.vertexes[t[0]]).cross(s.vertexes[t[2]] - s.vertexes[t[0]]);
+                for (uint32_t v : t) normals[v] += n;
+            }
+            for (Vec3 &n : normals) n = normalizedOrZero(n);
+            for (size_t f = 0; f < s.triangles.size(); f++) {
+                const auto &t = s.triangles[f];
+                const uint32_t n = s.triangleSpringl[f];
+                const size_t w = tagged ? std::min<size_t>(m.springlConstellations[n], kConstellationCount - 1) : 0;
+                const int region = s.springlRegion[n];
+                Vertexes &out = (region >= 0 && s.regionClosed[region]) ? closed[w] : open[w];
+                for (uint32_t v : t) Push(out, s.vertexes[v], normals[v]);
+                for (int k = 0; k < 3; k++) {
+                    Push(wire[w], s.vertexes[t[k]], Vec3::UnitZ());
+                    Push(wire[w], s.vertexes[t[(k + 1) % 3]], Vec3::UnitZ());
+                }
+            }
+            std::ostringstream line;
+            line << std::fixed << std::setprecision(1) << "sticky: " << 100.0 * s.stitchedFraction() << " % of edges stitched, " << s.openEdges.size()
+                 << " open, " << s.regionClosed.size() << " regions (" << s.closedRegions() << " watertight), " << s.vertexes.size() << " vertexes\n"
+                 << "sticky: avoided " << s.foldsAvoided << " folds, " << s.overlapsAvoided << " overlaps, " << s.topologyAvoided << " topology breaks; " << s.rounds
+                 << " rounds, " << ms << " ms";
+            stickySummary = line.str();
+        }
+        for (size_t w = 0; w < kConstellationCount; w++) {
+            stickyClosed[w].upload(closed[w]);
+            stickyOpen[w].upload(open[w]);
+            stickyWire[w].upload(wire[w]);
+        }
     }
 };
 
 // Metric lines shown under a run's title.
-std::vector<std::pair<std::string, nvg::Color>> HeaderLines(const ExperimentSnapshot &experiment, const RunSnapshot &run, const std::string &status)
+std::vector<std::pair<std::string, nvg::Color>> HeaderLines(const ExperimentSnapshot &experiment, const RunSnapshot &run, const std::string &status,
+                                                           const std::string &sticky)
 {
     const EnrightConfig3D &config = run.config;
     const EnrightMetrics3D &mt = run.metrics;
@@ -541,6 +603,12 @@ std::vector<std::pair<std::string, nvg::Color>> HeaderLines(const ExperimentSnap
         s << ElementTypeKey(m.elementType) << " springls, " << m.isoSurface.faceCount() << " faces";
     }
     push(kTextColor);
+    // The sticky springls' summary, one line per newline.
+    for (size_t at = 0; at < sticky.size();) {
+        const size_t end = std::min(sticky.find('\n', at), sticky.size());
+        lines.emplace_back(sticky.substr(at, end - at), kTextColor);
+        at = end + 1;
+    }
     return lines;
 }
 
@@ -639,11 +707,37 @@ struct Renderer::Impl {
         glUniform1i(surface.at("uCapsules"), capsules ? 1 : 0);
         SetVec3(surface.at("uCapsuleColor"), kCapsuleColor);
         constexpr std::array<size_t, kConstellationCount> kLayerOrder = {static_cast<size_t>(Constellation::Dual), static_cast<size_t>(Constellation::Primal)};
+        // Sticky springls replace the springls (and their capsules): the originals are not drawn.
+        const bool sticky = visibility.sticky && !trackedRun;
         for (size_t w : kLayerOrder) {
-            if (!show[w]) continue;
+            if (!show[w] || sticky) continue;
             SetVec3(surface.at("uTint"), kSpringlColors[w]);
             glUniform1f(surface.at("uDepthBias"), (w == static_cast<size_t>(Constellation::Dual) ? kLayerEpsilonVoxels : 0.0f) * depthPerVoxel);
             (capsules ? g.capsuleMeshes[w] : g.springls[w]).draw(GL_TRIANGLES);
+        }
+        if (sticky) {
+            // Per constellation, stacked like the springls (dual behind primal).
+            GLint viewport[4] = {0, 0, 1, 1};
+            glGetIntegerv(GL_VIEWPORT, viewport);
+            glUniform1i(surface.at("uCapsules"), 0);
+            for (size_t w : kLayerOrder) {
+                if (!show[w]) continue;
+                const float layer = (w == static_cast<size_t>(Constellation::Dual) ? kLayerEpsilonVoxels : 0.0f) * depthPerVoxel;
+                glUseProgram(surface.id);
+                glUniform1f(surface.at("uDepthBias"), layer);
+                SetVec3(surface.at("uTint"), kStickyClosedTint);
+                g.stickyClosed[w].draw(GL_TRIANGLES);
+                SetVec3(surface.at("uTint"), kSpringlColors[w]);
+                g.stickyOpen[w].draw(GL_TRIANGLES);
+                glUseProgram(line.id);
+                glUniformMatrix4fv(line.at("uMvp"), 1, GL_FALSE, mvp.data());
+                glUniform2f(line.at("uViewport"), static_cast<float>(viewport[2]), static_cast<float>(viewport[3]));
+                glUniform1f(line.at("uWidth"), kWirePixels * devicePixelRatio);
+                glUniform1f(line.at("uDepthBias"), layer - kLineBiasVoxels * depthPerVoxel);
+                SetVec3(line.at("uTint"), kStickyWireColor);
+                g.stickyWire[w].draw(GL_LINES);
+            }
+            glUseProgram(surface.id);
         }
         if (isoOnly) {
             GLint viewport[4] = {0, 0, 1, 1};
@@ -728,6 +822,29 @@ bool Renderer::init(const std::string &fontFile, std::string &error)
 }
 
 void Renderer::shutdown() { mImpl.reset(); }
+
+springls::StickyOptions StickyOptionsOf(const Visibility &visibility)
+{
+    StickyOptions options;
+    options.capsuleRadius = visibility.capsuleRadius;
+    options.minOverlap = visibility.stickyOverlap;
+    options.constellation = -1;  // every constellation, each stitched on its own
+    return options;
+}
+
+void ApplySticky(Experiment &experiment, const Visibility &visibility)
+{
+    const StickyOptions options = StickyOptionsOf(visibility);
+    experiment.forEachSimulation([&](toybox::Simulation &sim) {
+        if (auto *enright = dynamic_cast<toybox::Enright3DSimulation *>(&sim)) enright->setSticky(visibility.sticky, options);
+    });
+}
+
+const StickySpringls *Renderer::stickyMesh(size_t panel) const
+{
+    if (!mImpl || panel >= mImpl->geometry.size()) return nullptr;
+    return mImpl->geometry[panel].stickyMesh.get();
+}
 
 std::vector<Renderer::PanelView> Renderer::Views(const ExperimentSnapshot &experiment, const Visibility &visibility)
 {
@@ -817,7 +934,7 @@ void Renderer::draw(const ExperimentSnapshot &experiment, const Visibility &visi
     float headerScale = 1.0f;
     vg.fontSize(kTextFontSize);
     for (size_t i = 0; i < panels.size(); i++) {
-        for (const auto &line : HeaderLines(experiment, runs[views[i].run], status)) {
+        for (const auto &line : HeaderLines(experiment, runs[views[i].run], status, impl.geometry[i].stickySummary)) {
             const float width = vg.textBounds(0.0f, 0.0f, line.first.c_str(), nullptr, nullptr);
             if (width > panels[i].w && width > 0.0f) headerScale = std::min(headerScale, panels[i].w / width);
         }
@@ -829,7 +946,7 @@ void Renderer::draw(const ExperimentSnapshot &experiment, const Visibility &visi
         Shadowed(vg, x, y, title, kTextColor);
         y += (kTextLineHeight + kTitleFontSize - kTextFontSize) * headerScale;
         vg.fontSize(kTextFontSize * headerScale);
-        for (const auto &[text, color] : HeaderLines(experiment, runs[views[i].run], status)) {
+        for (const auto &[text, color] : HeaderLines(experiment, runs[views[i].run], status, impl.geometry[i].stickySummary)) {
             Shadowed(vg, x, y, text, color);
             y += kTextLineHeight * headerScale;
         }
@@ -927,7 +1044,18 @@ bool FrameRecorder::capture(Renderer &renderer, const ExperimentSnapshot &experi
     std::snprintf(name, sizeof(name), "frame_%06llu.png", static_cast<unsigned long long>(mFrame));
     const std::string file = (mDirectory / name).string();
     stbi_flip_vertically_on_write(1);
-    const bool ok = stbi_write_png(file.c_str(), mWidth, mHeight, 4, mPixels.data(), static_cast<int>(row)) != 0;
+    bool ok = stbi_write_png(file.c_str(), mWidth, mHeight, 4, mPixels.data(), static_cast<int>(row)) != 0;
+    // The sticky springls of each run, as PLY.
+    const std::vector<Renderer::PanelView> views = Renderer::Views(experiment, visibility);
+    for (size_t i = 0; ok && i < views.size(); i++) {
+        const StickySpringls *sticky = renderer.stickyMesh(i);
+        if (!sticky) continue;
+        std::snprintf(name, sizeof(name), "_%06llu.ply", static_cast<unsigned long long>(mFrame));
+        const std::filesystem::path plyFile = mDirectory / (std::string("sticky_") + MethodKey(experiment.runs[views[i].run].method) + name);
+        std::ofstream out(plyFile, std::ios::binary);
+        std::string error;
+        ok = out && WriteStickyPly(out, *sticky, error);
+    }
     if (ok) mFrame++;
     return ok;
 }

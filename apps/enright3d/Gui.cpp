@@ -9,8 +9,11 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 
+#include <springl/StickySpringls3D.hpp>
+
 #include <condition_variable>
 #include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -200,6 +203,7 @@ int RunOffscreenFrames(Experiment &experiment, const DisplayOptions &options)
         FrameRecorder recorder;
         const Visibility visibility = options.visibility;
         const OrbitCamera camera = options.camera;
+        ApplySticky(experiment, visibility);
         if (!renderer.init(options.fontFile, error)) {
             std::cerr << "error: " << error << std::endl;
             status = 1;
@@ -277,6 +281,7 @@ int RunGui(Experiment &experiment, const DisplayOptions &options)
         Drag drag = Drag::None;
         ImVec2 lastDrag;
         // What is drawn: the newest snapshot from the stepper.
+        ApplySticky(experiment, visibility);  // before the stepper starts
         ExperimentSnapshot shown = toybox::Snapshot3D(experiment);
         bool recording = false;
         if (!renderer.init(options.fontFile, error)) {
@@ -292,6 +297,7 @@ int RunGui(Experiment &experiment, const DisplayOptions &options)
                 std::string message;
                 if (!e.restart(message)) std::cerr << "error: " << message << std::endl;
                 e.forEachSimulation([&](toybox::Simulation &sim) { static_cast<toybox::Enright3DSimulation &>(sim).sim().setResamplingEnabled(resampling); });
+                ApplySticky(e, visibility);
             });
             summaryPrinted = false;
             if (stepper.fetch(shown) && recording) {
@@ -382,6 +388,32 @@ int RunGui(Experiment &experiment, const DisplayOptions &options)
                     // Leave room for the label to the right of the slider.
                     ImGui::SetNextItemWidth(-(ImGui::CalcTextSize("Capsule Radius").x + ImGui::GetStyle().ItemInnerSpacing.x));
                     ImGui::SliderFloat("Capsule Radius", &visibility.capsuleRadius, 0.0f, 1.5f, "%.2f");
+                    // Sticky springls re-stitch when a setting is released (the simulations stitch at the end of each step).
+                    bool restitch = visibility.sticky && ImGui::IsItemDeactivatedAfterEdit();
+                    // Post-process: springls snapped into a mesh within the capsule radius (the springls are unchanged).
+                    restitch |= ImGui::Checkbox("Sticky", &visibility.sticky);
+                    if (visibility.sticky) {
+                        ImGui::SetNextItemWidth(-(ImGui::CalcTextSize("Capsule Radius").x + ImGui::GetStyle().ItemInnerSpacing.x));
+                        ImGui::SliderFloat("Min Overlap", &visibility.stickyOverlap, 0.0f, 1.0f, "%.2f");
+                        restitch |= ImGui::IsItemDeactivatedAfterEdit();
+                        // The sticky mesh of every run, as drawn, to sticky_<method>_t<time>.ply in the working directory.
+                        if (ImGui::Button("Save sticky PLY")) {
+                            for (size_t i = 0; i < shown.runs.size(); i++) {
+                                const StickySpringls *sticky = renderer.stickyMesh(i);
+                                if (!sticky) continue;
+                                char name[96];
+                                std::snprintf(name, sizeof(name), "sticky_%s_t%.4f.ply", MethodKey(shown.runs[i].method), shown.runs[i].metrics.time);
+                                std::ofstream out(name, std::ios::binary);
+                                std::string message;
+                                if (out && WriteStickyPly(out, *sticky, message)) {
+                                    std::cout << "Saved " << name << std::endl;
+                                } else {
+                                    std::cerr << "error: could not write " << name << (message.empty() ? "" : ": " + message) << std::endl;
+                                }
+                            }
+                        }
+                    }
+                    if (restitch) stepper.exclusive([&](Experiment &e) { ApplySticky(e, visibility); });
                 }
             }
             if (ImGui::CollapsingHeader("Timing", ImGuiTreeNodeFlags_DefaultOpen)) {

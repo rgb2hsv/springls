@@ -47,6 +47,7 @@ int Run3D(const Invocation &inv, Experiment &experiment)
     for (const Entry *e : inv.entries) dweave |= e->config.representation == Representation::Dweave;
     display.visibility.capsules = (inv.capsules || dweave) && !inv.noCapsules;
     display.visibility.particles = inv.particles;
+    display.visibility.sticky = inv.sticky;
     std::vector<std::string> layers;
     std::string error;
     if (!ParseHiddenLayers(inv.hide, layers, error)) {
