@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <numbers>
@@ -63,4 +65,30 @@ constexpr int kParallelMinBlocks = 16;         // adaptive-grid blocks (81 corne
 int MaxThreads();
 // Sets the OpenMP thread count (no-op without OpenMP). n <= 0 leaves the default.
 void SetThreads(int n);
+
+// Sorts [begin, end) with OpenMP: fixed-size chunks are sorted in parallel, then neighbouring runs are merged
+// pairwise in parallel. Chunk boundaries depend only on the length, and the merges are stable, so the result
+// (including the order of equivalent elements) is the same for any thread count. Small ranges, `parallel`
+// false, or builds without OpenMP use std::sort.
+template <class It, class Less = std::less<>>
+void ParallelSort(It begin, It end, Less less = Less(), bool parallel = true)
+{
+    const std::ptrdiff_t n = end - begin;
+    constexpr std::ptrdiff_t kChunk = kParallelMinLightItems;
+    if (!parallel || n < 2 * kChunk) {
+        std::sort(begin, end, less);
+        return;
+    }
+    const std::ptrdiff_t chunks = (n + kChunk - 1) / kChunk;
+    SPRINGLS_OMP(omp parallel for schedule(dynamic, 1))
+    for (std::ptrdiff_t c = 0; c < chunks; c++) std::sort(begin + c * kChunk, begin + std::min(n, (c + 1) * kChunk), less);
+    for (std::ptrdiff_t width = kChunk; width < n; width *= 2) {
+        const std::ptrdiff_t pairs = (n + 2 * width - 1) / (2 * width);
+        SPRINGLS_OMP(omp parallel for schedule(dynamic, 1))
+        for (std::ptrdiff_t p = 0; p < pairs; p++) {
+            const std::ptrdiff_t lo = p * 2 * width, mid = std::min(n, lo + width), hi = std::min(n, lo + 2 * width);
+            if (mid < hi) std::inplace_merge(begin + lo, begin + mid, begin + hi, less);
+        }
+    }
+}
 }  // namespace springls
