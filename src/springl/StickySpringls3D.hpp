@@ -16,6 +16,8 @@
 //  5. Fold-overs, overlaps and topology (StickyOptions::avoidFoldsAndOverlaps): selection skips any pair
 //     whose predicted snap turns a springl against its own normal; the snapped mesh is then checked, the
 //     offending stitches (and de-duplications) are banned, and steps 3-6 run again until nothing is banned.
+//     Only a region (springls joined by stitches) folding over or overlapping itself counts: springls that
+//     overlap may fuse as long as their region stays free of both, and separate regions may cover each other.
 //  6. De-duplication: welds that snap to the same point (and share no springl) become one vertex; the
 //     mesh shares one vertex per weld throughout. (Runs before the step 5 check, which can undo it.)
 //
@@ -33,20 +35,28 @@ namespace springls
 {
 class SpringlHashGrid3D;
 
+// Which stitches a fold-over, overlap or topology break bans before the pairs are chosen again.
+enum class StickyBan {
+    Springls,  // every stitch of every springl with a triangle in it
+    Weakest,   // only the weakest stitch (widest gap) that snapped a corner of its triangles; when none did, as Springls
+};
+
 struct StickyOptions {
     float capsuleRadius = 0.5f;  // springls weld within twice this (vertex to edge, voxels)
-    float minOverlap = 0.5f;  // smallest overlap of a stitched edge pair, as a fraction of the longer edge
+    float minOverlap = 0.3f;  // smallest overlap of a stitched edge pair, as a fraction of the longer edge
     // Only springls of this constellation (when the manifold tags constellations; -1: all, each
     // stitched within its own constellation).
     int constellation = -1;
-    // Welding never adds a fold-over, an overlap or a topology break: a stitch that would turn a springl against
-    // its own normal is never chosen, and after snapping the mesh is checked for triangles turned against their
-    // springl, edges turning more than foldDegrees, edges with more than two triangles or wound alike, vertexes
-    // whose triangles form more than one fan, and triangles that intersect only once snapped. The springls of
-    // each are implicated: their stitches are banned, their welds left out of de-duplication, and the pairs are
-    // chosen again, until a round finds nothing new to ban.
+    // No region folds over or overlaps itself, and welding breaks no topology: a stitch that would turn a springl
+    // against its own normal is never chosen, and after snapping the mesh is checked for triangles turned against
+    // their springl, edges within a region turning more than foldDegrees, edges with more than two triangles or
+    // wound alike, vertexes whose triangles form more than one fan, and intersecting triangles of one region
+    // (whether or not their springls intersected). Each bans stitches (see `ban`) and leaves the welds of its
+    // springls out of de-duplication, and the pairs are chosen again, until a round finds nothing new to ban.
+    // Triangles of separate regions may intersect.
     bool avoidFoldsAndOverlaps = true;
     float foldDegrees = 120.0f;
+    StickyBan ban = StickyBan::Weakest;
 };
 
 struct StickySpringls {
@@ -70,7 +80,7 @@ struct StickySpringls {
     size_t candidatePairs = 0;   // edge pairs evaluated
     size_t stitchedPairs = 0;    // edge pairs stitched
     size_t foldsAvoided = 0;     // stitches rejected or banned for folding over
-    size_t overlapsAvoided = 0;  // snapped triangle pairs that overlapped (their springls' stitches banned)
+    size_t overlapsAvoided = 0;  // intersecting triangle pairs within a region (their springls' stitches banned)
     size_t topologyAvoided = 0;  // non-manifold or misoriented edges and pinched vertexes found (likewise)
     int rounds = 0;              // selection rounds run
     size_t duplicatesMerged = 0; // welds merged because they snapped to the same point

@@ -42,7 +42,7 @@ struct Visibility {
     // place of every springl layer (the originals are hidden), per constellation as primal / dual select:
     // in the constellation's springl color, with the mesh's wireframe and each welded region outlined in thick black.
     bool sticky = false;
-    float stickyOverlap = 0.5f;
+    float stickyOverlap = 0.3f;
 };
 
 // Sticky springl options from the view settings (welding within twice the capsule radius; every constellation, each on its own).

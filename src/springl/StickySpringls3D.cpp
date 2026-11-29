@@ -6,10 +6,13 @@
 #include <spatial/SpringlHashGrid3D.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <tuple>
+#include <vector>
 
 namespace springls
 {
@@ -296,9 +299,7 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
     const int edgeTotal = static_cast<int>(edges.size());
     std::vector<uint32_t> rootOf(C, kNone), weldVertex(C, kNone), vertexRoot;
     // Builds the mesh of the welds: one vertex per weld at the mean of its corners (snapping), and the
-    // triangles of every springl; triangleCorners keeps each triangle's springl corners (kNone: the particle).
-    // Numbering is sequential (cheap); positions and triangles are filled in parallel.
-    std::vector<std::array<uint32_t, 3>> triangleCorners;
+    // triangles of every springl. Numbering is sequential (cheap); positions and triangles are filled in parallel.
     const auto buildMesh = [&](Welds &welds) {
         // find() compresses paths, so the roots are flattened first, on one thread.
         std::fill(weldVertex.begin(), weldVertex.end(), kNone);
@@ -315,7 +316,6 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
         out.cornerVertex.assign(C, kNone);
         out.triangles.resize(triangleTotal);
         out.triangleSpringl.resize(triangleTotal);
-        triangleCorners.resize(triangleTotal);
         SPRINGLS_OMP(omp parallel for schedule(static) if (W >= kParallelMinLightItems))
         for (int i = 0; i < W; i++) {
             const uint32_t r = vertexRoot[i];
@@ -336,7 +336,6 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
                 const auto mesh = [&](uint32_t i) { return i == kNone ? center : vertex[i - s0]; };
                 out.triangles[t] = {mesh(a), mesh(b), mesh(c)};
                 out.triangleSpringl[t] = n;
-                triangleCorners[t] = {a, b, c};
                 t++;
             };
             if (K == 3) {
@@ -359,8 +358,24 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
         }
     };
 
-    // Selection, snapping and the check, in rounds: stitches whose snapped mesh folds over, overlaps or breaks
-    // the topology are banned, and the pairs are chosen again without them.
+    // Regions: springls joined by the current stitches (out.edgePartner); regionRoot[n] is the smallest springl of n's.
+    std::vector<uint32_t> regionRoot(N);
+    const auto findRegions = [&]() {
+        for (size_t n = 0; n < N; n++) regionRoot[n] = static_cast<uint32_t>(n);
+        const auto root = [&](uint32_t n) {
+            while (regionRoot[n] != n) n = regionRoot[n] = regionRoot[regionRoot[n]];
+            return n;
+        };
+        for (uint32_t e : edges) {
+            if (out.edgePartner[e] < 0) continue;
+            const uint32_t r = root(m.vertexSpringl[e]), s = root(m.vertexSpringl[static_cast<uint32_t>(out.edgePartner[e])]);
+            if (r != s) regionRoot[std::max(r, s)] = std::min(r, s);
+        }
+        for (size_t n = 0; n < N; n++) regionRoot[n] = root(static_cast<uint32_t>(n));
+    };
+
+    // Selection, snapping and the check, in rounds: stitches whose snapped mesh folds over or overlaps within its
+    // own region, or breaks the topology, are banned, and the pairs are chosen again without them.
     const float foldCos = std::cos(options.foldDegrees * kPi / 180.0f);
     std::vector<uint8_t> banned(pairs.size(), 0);
     std::vector<uint8_t> noDedupe(N, 0), deduped(N, 0);  // springls kept out of / merged by de-duplication
@@ -435,10 +450,11 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
         buildMesh(welds);
         if (!options.avoidFoldsAndOverlaps) break;
 
-        // Check the snapped mesh. Every fold-over, overlap or topology break that welding causes implicates
+        // Check the snapped mesh. Every fold-over or overlap within a region, and every topology break, implicates
         // the springls of its triangles: their stitches are banned (and their welds left out of de-duplication),
-        // and the round runs again. Bans only grow, so the rounds end; with every stitch banned the springls
-        // are as they were.
+        // and the round runs again. Separate regions may cover each other. Bans only grow, so the rounds end; with
+        // every stitch banned the springls are as they were.
+        findRegions();
         size_t newlyBanned = 0;
         const auto implicate = [&](uint32_t n) {
             for (uint32_t e = m.springlBegin(n); e < m.springlStart[n + 1]; e++) {
@@ -447,13 +463,48 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
                     newlyBanned++;
                 }
             }
-            if (deduped[n] && !noDedupe[n]) {
-                noDedupe[n] = 1;
-                newlyBanned++;
-            }
         };
         const int T = static_cast<int>(out.triangles.size());
         const int V = static_cast<int>(out.vertexes.size());
+        // The chosen stitches at each mesh vertex: the pairs whose welds snapped to it.
+        std::vector<std::vector<uint32_t>> vertexPairs(options.ban == StickyBan::Weakest ? V : 0);
+        if (options.ban == StickyBan::Weakest) {
+            for (uint32_t i : chosen) {
+                const uint32_t e = pairs[i].first;
+                vertexPairs[out.cornerVertex[e]].push_back(i);
+                vertexPairs[out.cornerVertex[next[e]]].push_back(i);
+            }
+        }
+        // One problem (a fold-over, overlap or topology break) among `triangles`: bans stitches by options.ban, and
+        // leaves the welds of de-duplicated springls among them out of de-duplication.
+        std::vector<uint32_t> blamed;
+        const auto blame = [&](const auto &triangles) {
+            for (uint32_t t : triangles) {
+                const uint32_t n = out.triangleSpringl[t];
+                if (deduped[n] && !noDedupe[n]) {
+                    noDedupe[n] = 1;
+                    newlyBanned++;
+                }
+            }
+            if (options.ban == StickyBan::Weakest) {
+                // The weakest stitch (widest gap, then largest weld) that snapped one of the triangles' corners.
+                blamed.clear();
+                for (uint32_t t : triangles) {
+                    for (uint32_t v : out.triangles[t]) {
+                        for (uint32_t i : vertexPairs[v]) {
+                            if (!banned[i]) blamed.push_back(i);
+                        }
+                    }
+                }
+                if (!blamed.empty()) {
+                    const uint32_t worst = *std::max_element(blamed.begin(), blamed.end(), [&](uint32_t x, uint32_t y) { return std::tie(score[x], x) < std::tie(score[y], y); });
+                    banned[worst] = 1;
+                    newlyBanned++;
+                    return;
+                }
+            }
+            for (uint32_t t : triangles) implicate(out.triangleSpringl[t]);
+        };
         // Triangles: normals, and whether each is turned against its springl (a fold-over).
         std::vector<Vec3> triangleNormal(T);
         std::vector<uint8_t> flipped(T, 0);
@@ -466,7 +517,7 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
         for (int t = 0; t < T; t++) {
             if (!flipped[t]) continue;
             out.foldsAvoided++;
-            implicate(out.triangleSpringl[t]);
+            blame(std::array<uint32_t, 1>{static_cast<uint32_t>(t)});
         }
         // The triangles about each vertex (counting sort: vertex -> its triangles).
         std::vector<uint32_t> aroundStart(static_cast<size_t>(V) + 1, 0), around(3 * static_cast<size_t>(T));
@@ -547,59 +598,42 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
                 static_cast<uint32_t>(v),
                 [&](auto first, auto last) {
                     out.topologyAvoided++;
-                    for (auto it = first; it != last; ++it) implicate(out.triangleSpringl[std::get<1>(*it)]);
+                    std::vector<uint32_t> triangles;
+                    for (auto it = first; it != last; ++it) triangles.push_back(std::get<1>(*it));
+                    blame(triangles);
                 },
                 [&](uint32_t t0, uint32_t t1) {
+                    // Only a region folding over on itself (separate regions meet only through de-duplicated welds).
+                    if (regionRoot[out.triangleSpringl[t0]] != regionRoot[out.triangleSpringl[t1]]) return;
                     out.foldsAvoided++;
-                    implicate(out.triangleSpringl[t0]);
-                    implicate(out.triangleSpringl[t1]);
+                    blame(std::array<uint32_t, 2>{t0, t1});
                 },
                 [&](uint32_t begin, uint32_t end) {
                     out.topologyAvoided++;
-                    for (uint32_t q = begin; q < end; q++) implicate(out.triangleSpringl[around[q]]);
+                    blame(std::vector<uint32_t>(around.begin() + begin, around.begin() + end));
                 });
         }
-        // Two triangles overlap when they intersect once snapped but did not as springls.
-        const auto original = [&](uint32_t corner, uint32_t n) { return corner == kNone ? m.springlParticles[n] : P[corner]; };
+        // A region overlaps itself where two of its triangles (sharing no vertex) intersect once snapped, whether or
+        // not their springls did. Triangles of separate regions (or constellations) may intersect.
         TriangleSurface snapped;
         snapped.vertexes = out.vertexes;
         snapped.triangles = out.triangles;
         const std::vector<std::pair<uint32_t, uint32_t>> intersecting = FindIntersectingPairs(snapped);
-        const int I = static_cast<int>(intersecting.size());
-        std::vector<uint8_t> overlapping(I, 0);
-        SPRINGLS_OMP(omp parallel for schedule(static) if (I >= kParallelMinHeavyItems))
-        for (int j = 0; j < I; j++) {
-            const auto [t, u] = intersecting[j];
+        for (const auto &[t, u] : intersecting) {
             const uint32_t A = out.triangleSpringl[t], B = out.triangleSpringl[u];
-            if (group(A) != group(B)) continue;  // constellations cover each other by design
-            const auto &ct = triangleCorners[t], &cu = triangleCorners[u];
-            overlapping[j] = TrianglesIntersect(original(ct[0], A), original(ct[1], A), original(ct[2], A), original(cu[0], B), original(cu[1], B), original(cu[2], B)) ? 0 : 1;
-        }
-        for (int j = 0; j < I; j++) {
-            if (!overlapping[j]) continue;
+            if (regionRoot[A] != regionRoot[B]) continue;
             out.overlapsAvoided++;
-            implicate(out.triangleSpringl[intersecting[j].first]);
-            implicate(out.triangleSpringl[intersecting[j].second]);
+            blame(std::array<uint32_t, 2>{t, u});
         }
         if (newlyBanned == 0) break;
     }
 
     // Regions: springls joined by stitches; closed when no edge in them is open.
-    std::vector<uint32_t> regionOf(N);
-    for (size_t n = 0; n < N; n++) regionOf[n] = static_cast<uint32_t>(n);
-    const auto root = [&](uint32_t n) {
-        while (regionOf[n] != n) n = regionOf[n] = regionOf[regionOf[n]];
-        return n;
-    };
-    for (uint32_t e : edges) {
-        if (out.edgePartner[e] < 0) continue;
-        const uint32_t r = root(m.vertexSpringl[e]), s = root(m.vertexSpringl[static_cast<uint32_t>(out.edgePartner[e])]);
-        if (r != s) regionOf[std::max(r, s)] = std::min(r, s);
-    }
+    findRegions();
     std::vector<int> regionIndex(N, -1);
     for (size_t n = 0; n < N; n++) {
         if (!included[n]) continue;
-        const uint32_t r = root(static_cast<uint32_t>(n));
+        const uint32_t r = regionRoot[n];
         if (regionIndex[r] < 0) {
             regionIndex[r] = static_cast<int>(out.regionClosed.size());
             out.regionClosed.push_back(true);

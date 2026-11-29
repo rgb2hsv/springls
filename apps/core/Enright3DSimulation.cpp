@@ -84,7 +84,7 @@ void Enright3DSimulation::setSticky(bool enabled, const StickyOptions &options)
 {
     const bool same = enabled == mStickyEnabled && options.capsuleRadius == mStickyOptions.capsuleRadius && options.minOverlap == mStickyOptions.minOverlap &&
                       options.constellation == mStickyOptions.constellation && options.avoidFoldsAndOverlaps == mStickyOptions.avoidFoldsAndOverlaps &&
-                      options.foldDegrees == mStickyOptions.foldDegrees;
+                      options.foldDegrees == mStickyOptions.foldDegrees && options.ban == mStickyOptions.ban;
     mStickyEnabled = enabled;
     mStickyOptions = options;
     if (!same || (enabled && !mSticky)) updateSticky();

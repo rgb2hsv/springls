@@ -1,6 +1,7 @@
 // Sticky springls: neighboring springls snap together into watertight mesh regions.
 #include "Check.hpp"
 
+#include <lod/MeshCheck3D.hpp>
 #include <spatial/SpringlHashGrid3D.hpp>
 #include <springl/StickySpringls3D.hpp>
 
@@ -114,20 +115,28 @@ TEST(StickySpringlsSkipsMisorientedNeighbors)
     CHECK(s.closedRegions() == 0);
 }
 
-TEST(StickySpringlsNeedsHalfTheEdgeToOverlap)
+TEST(StickySpringlsNeedsMinOverlap)
 {
-    // Two coplanar unit quads side by side (sharing x = 1), the second slid along the shared edge.
-    const auto stitched = [](float slide) {
+    // Two coplanar unit quads side by side (sharing x = 1), the second slid along the shared edge (0.95 long), so
+    // the edges overlap by 0.95 - slide.
+    const auto stitched = [](float slide, float minOverlap) {
         Manifold3D m;
         const Vec3 o(0.0f, slide, 0.0f);
         AddQuad(m, {Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(1, 1, 0), Vec3(0, 1, 0)}, 0.95f);
         AddQuad(m, {Vec3(1, 0, 0) + o, Vec3(2, 0, 0) + o, Vec3(2, 1, 0) + o, Vec3(1, 1, 0) + o}, 0.95f);
         m.updateNormals();
-        return StitchSpringls(m).stitchedPairs;
+        StickyOptions options;
+        options.minOverlap = minOverlap;
+        return StitchSpringls(m, options).stitchedPairs;
     };
-    CHECK(stitched(0.0f) == 1);
-    CHECK(stitched(0.3f) == 1);
-    CHECK(stitched(0.6f) == 0);
+    // Half the edge.
+    CHECK(stitched(0.0f, 0.5f) == 1);
+    CHECK(stitched(0.3f, 0.5f) == 1);
+    CHECK(stitched(0.6f, 0.5f) == 0);
+    // The default, 0.3.
+    CHECK(StickyOptions().minOverlap == 0.3f);
+    CHECK(stitched(0.6f, 0.3f) == 1);
+    CHECK(stitched(0.7f, 0.3f) == 0);
 }
 
 TEST(StickySpringlsStitchWithinConstellation)
@@ -173,6 +182,30 @@ TEST(StickySpringlsAvoidFoldOvers)
     CHECK(folded.foldsAvoided > 0);
     // Unchecked, B (lying just above A) stitches along the hinge and more: the surface collapses onto itself.
     CHECK(hinged(0.9f, 0.1f, false).stitchedPairs >= 1);
+}
+
+TEST(StickySpringlsSeparateRegionsMayOverlap)
+{
+    // Quads A and B on z = 0 stitch along x = 10, which snaps A's edge from x = 9.75 out to x = 10, through quad C
+    // (standing in the plane x = 9.9, too far from either edge to stitch). A and C intersect only once snapped,
+    // but they are separate regions, so the stitch stands.
+    Manifold3D m;
+    AddQuad(m, {Vec3(0, 0, 0), Vec3(10, 0, 0), Vec3(10, 10, 0), Vec3(0, 10, 0)}, 0.95f);
+    AddQuad(m, {Vec3(10, 0, 0), Vec3(20, 0, 0), Vec3(20, 10, 0), Vec3(10, 10, 0)}, 0.95f);
+    AddQuad(m, {Vec3(9.9f, 2, -5), Vec3(9.9f, 8, -5), Vec3(9.9f, 8, 5), Vec3(9.9f, 2, 5)}, 1.0f);
+    m.updateNormals();
+    const StickySpringls s = StitchSpringls(m);
+    CHECK(s.stitchedPairs == 1);
+    CHECK(s.overlapsAvoided == 0);
+    CHECK(s.springlRegion[0] == s.springlRegion[1]);
+    CHECK(s.springlRegion[2] != s.springlRegion[0]);
+    // The snapped mesh does pass A through C.
+    TriangleSurface snapped;
+    snapped.vertexes = s.vertexes;
+    snapped.triangles = s.triangles;
+    bool crosses = false;
+    for (const auto &[t, u] : FindIntersectingPairs(snapped)) crosses |= (s.triangleSpringl[t] == 0 && s.triangleSpringl[u] == 2) || (s.triangleSpringl[t] == 2 && s.triangleSpringl[u] == 0);
+    CHECK(crosses);
 }
 
 TEST(StickySpringlsDeduplicateVertexes)
