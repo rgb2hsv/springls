@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 420" width="1140" height="420">
+<rect width="1140" height="420" fill="#1E1F24"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#F5C542"/></marker><marker id="dir" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#F2EBD3"/></marker></defs>
+<rect x="10" y="10" width="364" height="400" rx="8" fill="#15161A"/>
+<text x="24.0" y="36.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#E6E6E6" text-anchor="start" font-weight="600" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">(a) T-junction after snapping</text>
+<polygon points="70.00,334.00 188.00,334.00 70.00,216.00" fill="#3E6F94" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<polygon points="70.00,216.00 188.00,98.00 70.00,98.00" fill="#3E6F94" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<polygon points="188.00,334.00 188.00,98.00 70.00,216.00" fill="#3E6F94" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<polygon points="196.26,334.00 314.26,334.00 314.26,216.00 196.26,216.00" fill="#7D5AA6" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<polygon points="196.26,216.00 314.26,216.00 314.26,98.00 196.26,98.00" fill="#7D5AA6" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<line x1="188.00" y1="334.00" x2="188.00" y2="98.00" stroke="#F2EBD3" stroke-width="3" stroke-linecap="round"/>
+<line x1="188.00" y1="334.00" x2="188.00" y2="187.68" stroke="#F2EBD3" stroke-width="3" stroke-linecap="round" marker-end="url(#dir)"/>
+<line x1="196.26" y1="98.00" x2="196.26" y2="216.00" stroke="#F2EBD3" stroke-width="3" stroke-linecap="round"/>
+<line x1="196.26" y1="98.00" x2="196.26" y2="171.16" stroke="#F2EBD3" stroke-width="3" stroke-linecap="round" marker-end="url(#dir)"/>
+<line x1="196.26" y1="216.00" x2="196.26" y2="334.00" stroke="#F2EBD3" stroke-width="3" stroke-linecap="round"/>
+<line x1="196.26" y1="216.00" x2="196.26" y2="289.16" stroke="#F2EBD3" stroke-width="3" stroke-linecap="round" marker-end="url(#dir)"/>
+<circle cx="196.26" cy="216.00" r="5" fill="#F5C542" stroke="#15161A" stroke-width="1.5"/>
+<text x="206.3" y="208.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="14" fill="#F5C542" text-anchor="start" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">v</text>
+<text x="172.0" y="348.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#A8A8B0" text-anchor="start" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">a</text>
+<text x="172.0" y="92.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#A8A8B0" text-anchor="start" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">b</text>
+<text x="54.0" y="220.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#A8A8B0" text-anchor="start" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">c</text>
+<text x="123.1" y="220.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#E6E6E6" text-anchor="middle" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">A</text>
+<text x="252.9" y="275.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#E6E6E6" text-anchor="middle" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">B1</text>
+<text x="252.9" y="157.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#E6E6E6" text-anchor="middle" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">B2</text>
+<text x="24.0" y="374.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#A8A8B0" text-anchor="start" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">A's edge a b has no single partner:</text>
+<text x="24.0" y="392.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#A8A8B0" text-anchor="start" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">B1 and B2 each cover half of it</text>
+<rect x="388" y="10" width="364" height="400" rx="8" fill="#15161A"/>
+<text x="402.0" y="36.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#E6E6E6" text-anchor="start" font-weight="600" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">(b) split a b at v</text>
+<polygon points="448.00,334.00 566.00,334.00 448.00,216.00" fill="#3E6F94" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<polygon points="448.00,216.00 566.00,98.00 448.00,98.00" fill="#3E6F94" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<polygon points="566.00,334.00 566.00,216.00 448.00,216.00" fill="#3E6F94" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<polygon points="566.00,216.00 566.00,98.00 448.00,216.00" fill="#3E6F94" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<line x1="566.00" y1="216.00" x2="448.00" y2="216.00" stroke="#7BD88F" stroke-width="2.2" stroke-linecap="round"/>
+<polygon points="574.26,334.00 692.26,334.00 692.26,216.00 574.26,216.00" fill="#7D5AA6" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<polygon points="574.26,216.00 692.26,216.00 692.26,98.00 574.26,98.00" fill="#7D5AA6" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<line x1="566.00" y1="334.00" x2="566.00" y2="216.00" stroke="#7BD88F" stroke-width="3" stroke-linecap="round"/>
+<line x1="566.00" y1="216.00" x2="566.00" y2="98.00" stroke="#7BD88F" stroke-width="3" stroke-linecap="round"/>
+<circle cx="566.00" cy="216.00" r="5" fill="#F5C542" stroke="#15161A" stroke-width="1.5"/>
+<line x1="574.26" y1="216.00" x2="567.49" y2="216.00" stroke="#F5C542" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arrow)"/>
+<text x="554.0" y="206.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="14" fill="#F5C542" text-anchor="end" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">v</text>
+<text x="402.0" y="356.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#A8A8B0" text-anchor="start" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">(a, b, c) becomes (a, v, c) and (v, b, c);</text>
+<text x="402.0" y="374.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#A8A8B0" text-anchor="start" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">v moves halfway onto the edge and is now</text>
+<text x="402.0" y="392.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#A8A8B0" text-anchor="start" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">a corner of A, B1 and B2</text>
+<rect x="766" y="10" width="364" height="400" rx="8" fill="#15161A"/>
+<text x="780.0" y="36.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#E6E6E6" text-anchor="start" font-weight="600" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">(c) zip the far ends</text>
+<polygon points="826.00,334.00 944.00,334.00 826.00,216.00" fill="#3E6F94" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<polygon points="826.00,216.00 944.00,98.00 826.00,98.00" fill="#3E6F94" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<polygon points="944.00,334.00 944.00,216.00 826.00,216.00" fill="#3E6F94" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<polygon points="944.00,216.00 944.00,98.00 826.00,216.00" fill="#3E6F94" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<line x1="944.00" y1="216.00" x2="826.00" y2="216.00" stroke="#7BD88F" stroke-width="2.2" stroke-linecap="round"/>
+<polygon points="944.00,334.00 1062.00,334.00 1062.00,216.00 944.00,216.00" fill="#7D5AA6" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<polygon points="944.00,216.00 1062.00,216.00 1062.00,98.00 944.00,98.00" fill="#7D5AA6" fill-opacity="1.0" stroke="#8A93A6" stroke-width="1.2" stroke-linejoin="round"/>
+<line x1="952.26" y1="334.00" x2="945.49" y2="334.00" stroke="#F5C542" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arrow)"/>
+<line x1="952.26" y1="98.00" x2="945.49" y2="98.00" stroke="#F5C542" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arrow)"/>
+<line x1="944.00" y1="334.00" x2="944.00" y2="216.00" stroke="#7BD88F" stroke-width="3" stroke-linecap="round"/>
+<line x1="944.00" y1="216.00" x2="944.00" y2="98.00" stroke="#7BD88F" stroke-width="3" stroke-linecap="round"/>
+<circle cx="944.00" cy="334.00" r="4.5" fill="#7BD88F" stroke="#15161A" stroke-width="1.5"/>
+<circle cx="944.00" cy="216.00" r="4.5" fill="#7BD88F" stroke="#15161A" stroke-width="1.5"/>
+<circle cx="944.00" cy="98.00" r="4.5" fill="#7BD88F" stroke="#15161A" stroke-width="1.5"/>
+<text x="861.4" y="166.9" font-family="Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#E6E6E6" text-anchor="middle" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">A</text>
+<text x="1008.9" y="275.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#E6E6E6" text-anchor="middle" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">B1</text>
+<text x="1008.9" y="157.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#E6E6E6" text-anchor="middle" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">B2</text>
+<text x="780.0" y="356.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#A8A8B0" text-anchor="start" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">edges leaving v alongside each other</text>
+<text x="780.0" y="374.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#A8A8B0" text-anchor="start" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">have their far ends merged: the seam is</text>
+<text x="780.0" y="392.0" font-family="Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#A8A8B0" text-anchor="start" font-weight="400" stroke="#15161A" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke">shared edges, one region</text>
+</svg>

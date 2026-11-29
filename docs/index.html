@@ -49,6 +49,7 @@
           <li><a href="#m-levelset-methods"><span class="num">3.13</span>Level sets and MOGAC</a></li>
           <li><a href="#intrinsic"><span class="num">3.14</span>Intrinsic springls</a></li>
           <li><a href="#mesh-tracking"><span class="num">3.15</span>Mesh tracking</a></li>
+          <li><a href="#sticky"><span class="num">3.16</span>Sticky springls</a></li>
         </ol>
       </li>
       <li><a href="#results"><span class="num">4</span>Results</a>
@@ -62,6 +63,7 @@
           <li><a href="#r-intrinsic"><span class="num">4.7</span>Intrinsic springls</a></li>
           <li><a href="#r-mesh-tracking"><span class="num">4.8</span>Mesh tracking</a></li>
           <li><a href="#r-validation"><span class="num">4.9</span>Validation</a></li>
+          <li><a href="#r-sticky"><span class="num">4.10</span>Sticky springls</a></li>
         </ol>
       </li>
       <li><a href="#conclusion"><span class="num">5</span>Conclusion</a></li>
@@ -1151,6 +1153,137 @@ normals, the nine edge cross products, and the six in-plane edge normals). Edges
 triangles are counted too. The counts appear in the panel header and the run summary, and the triangles
 involved are drawn in red. Nothing is repaired: the check only reports.</p>
 
+<h3 id="sticky"><span class="num">3.16</span>Sticky springls<a class="anchor" href="#sticky" aria-label="Link to this section"></a></h3>
+
+<p>Springls are disjoint elements: neighbors overlap a little, leave small gaps, and rarely share a corner.
+<em>Sticky springls</em> (<code>StitchSpringls</code>, <code>StickySpringls3D</code>) turn one constellation's springls into a
+triangle mesh at the end of every step, for display and export, without changing the springls themselves
+(<code>--sticky</code>, or Sticky in the 3D GUI). Each DoubleWeave constellation is stitched on its own. The pipeline
+welds what lines up, snaps what nearly does, and zips seams into shared edges; nothing it does may fold the
+surface over.</p>
+
+<pre class="pseudo"><code><span class="k">function</span> <span class="f">StitchSpringls</span>(springls)
+  each vertex: the closest edge of every neighboring springl within reach        <span class="c">// 1. correspondences</span>
+  candidate pairs: a vertex's corresponding edge with each of its own two edges    <span class="c">// 2.</span>
+  <span class="k">repeat</span>
+    choose pairs nearest first: opposite winding, gap ≤ reach,                     <span class="c">// 3. §3.16.1</span>
+        overlap &gt; minOverlap, no springl turned over by the predicted welds
+    snap each weld to the mean of its corners; merge coincident welds              <span class="c">// 4. and 6.</span>
+    check: triangles turned over, folds and overlaps within a region, topology      <span class="c">// 5. §3.16.2</span>
+    ban the weakest stitch at every problem found
+  <span class="k">until</span> nothing new is banned
+  snap open-edge vertexes onto average lines, corners to crossings, clusters to   <span class="c">// 7. §3.16.3</span>
+      their mean; halve, quarter or undo any move that folds
+  zipper: split edges where a vertex lies on them, merge ends of edges alongside   <span class="c">// 8. §3.16.4</span>
+  regions, open edges and watertightness from the mesh</code></pre>
+
+<h4 id="st-weld"><span class="num">3.16.1</span>Welding<a class="anchor" href="#st-weld" aria-label="Link to this section"></a></h4>
+
+<p>Every springl vertex finds the closest edge on each neighboring springl of its constellation within the
+<strong>reach</strong>: the smaller of twice the capsule radius r (the fill distance, 0.5 voxels, so two capsules touch)
+and the vertex's longer edge, so finer springls reach less far. Each correspondence pairs the found edge with both
+edges at the vertex. A pair of edges a→b and c→d qualifies when they run against each other (opposite winding),
+some vertex of one lies within the reach of the other, and each edge's projection onto the other covers more than
+<code>minOverlap</code> (0.3) of the longer edge (<a href="#fig-sticky-welding">Figure 13</a>). Qualifying pairs are chosen
+greedily, smallest gap first (ties: the smaller weld), on the springls as they are. A chosen pair welds a with d and
+b with c; each springl edge stitches at most once, no weld gathers two corners of one springl, no stitch collapses
+an edge, and a pair is skipped if the welds it implies, snapped to their means, would turn a springl against its own
+normal. Once every pair is chosen, each weld moves to the mean of the springl corners it gathers (the midpoint for a
+single pair), welds that land on the same point (within 10⁻⁵ voxels) and share no springl become one vertex, and the
+mesh is built: one vertex per weld, a springl's triangles (a quad split along its shorter diagonal, a dual cell fanned
+from its particle). <strong>Regions</strong> are the springls joined by stitches.</p>
+
+<figure id="fig-sticky-welding">
+  <img src="sticky-welding.svg" width="1140" height="400" alt="Welding two quad springls: (a) their facing edges e and f run against each other across a gap of 0.10 and overlap fully; (b) a welds with d and b with c at their midpoints, giving one shared edge; (c) the same pair slid along each other overlaps by only 0.17 of the longer edge and does not weld" loading="lazy">
+  <figcaption><span class="fig">Figure 13.</span> Welding. (a) Two quad springls shrunk to 0.9: their facing edges run
+  against each other, the gap is within the reach, and each edge's projection onto the other covers all of it.
+  (b) The stitch welds a with d and b with c, each at the mean of its corners: one shared edge, one region. (c) Slid
+  along each other, the edges overlap by 0.17 of the longer one, below <code>minOverlap</code>, and do not weld; snapping
+  and zippering close such seams later. Computed by <code>docs/make_sticky_diagrams.py</code>.</figcaption>
+</figure>
+
+<h4 id="st-checks"><span class="num">3.16.2</span>Checks and bans<a class="anchor" href="#st-checks" aria-label="Link to this section"></a></h4>
+
+<p>The welded mesh is checked, and every problem bans stitches before the pairs are chosen again; bans only grow, so
+the rounds end (about ten on the tests below). The problems are: a triangle turned against its springl's normal; two
+triangles of one region bending more than <code>foldDegrees</code> (120°) across their edge; an edge with more than two
+triangles, or with two wound the same way; a vertex whose triangles form more than one fan (a pinch); and two
+triangles of one region that intersect (sharing no vertex, and not merely touching where snapped corners coincide).
+Separate regions may overlap: springls that overlap may fuse as long as their region stays free of folds and of
+overlaps with itself. Each problem bans only the <em>weakest</em> stitch that snapped a corner of its triangles, the one
+with the widest gap (<code>StickyBan::Weakest</code>), and when none did, every stitch of the springls involved; their
+welds are also left out of de-duplication. <code>StickyBan::Springls</code>, which bans every stitch of the springls
+involved, welds less (<a href="#r-sticky">Table 13</a>).</p>
+
+<h4 id="st-snap"><span class="num">3.16.3</span>Snapping open edges<a class="anchor" href="#st-snap" aria-label="Link to this section"></a></h4>
+
+<p>Welding leaves open edges: seams that overlap too little, T-junctions where one long edge faces two short ones,
+and springls whose welds were banned. Step 7 closes the gaps geometrically without welding
+(<a href="#fig-sticky-snapping">Figure 14</a>). Each open edge e at a mesh vertex looks for its partner: the nearest open
+edge f of a springl the vertex is not a corner of, in the same constellation, facing the same way, running against e,
+within the reach, with the vertex alongside f (its foot on f's line within f extended by a quarter of f's length at
+either end, so a vertex never pairs with an edge it is only near past one end). The pair gives the
+<strong>average line</strong>: direction normalize(û<sub>e</sub> − û<sub>f</sub>) (f reversed), through the mean of the two
+midpoints. A vertex with one line moves perpendicularly onto it; f's ends move onto the same line from their side, so
+the gap closes between the two and neither moves past the other. A corner with two or more lines moves to the point
+nearest all of them (least squares; where two cross), unless they run within about 18° of each other or cross out of
+reach. Then open vertexes of different springls still within half the shorter of their open edges (at most the reach),
+facing the same way, gather at their mean, never two corners of one springl together. Overlaps are allowed; a move
+that turns a triangle against its springl or folds an edge within a region past <code>foldDegrees</code> is halved,
+then quartered, then undone, until nothing folds. Regions and open edges are unchanged. <code>snapPasses</code> repeats the
+step with a growing reach (default one pass).</p>
+
+<figure id="fig-sticky-snapping">
+  <img src="sticky-snapping.svg" width="1140" height="420" alt="Snapping open edges: (a) open edge e and the nearest open edge f facing it give the average line through o; (b) the four vertexes move perpendicularly onto it from both sides; (c) a corner with two open edges paired with two neighbors goes, with their corners, to where the two lines cross; (d) a thin springl C over its neighbor A: the full move to the average line passes C's own far edge and would turn it over, so it is halved" loading="lazy">
+  <figcaption><span class="fig">Figure 14.</span> Snapping open edges. (a) An open edge e and its partner f give the
+  average line. (b) Every vertex moves straight onto it, from both sides. (c) A corner with two open edges paired with
+  two neighbors goes, with their corners, to where the lines cross. (d) A thin springl C lying over its neighbor A: the
+  full move would carry its edge past its own far edge and turn it over, so the move is halved. Computed by
+  <code>docs/make_sticky_diagrams.py</code>.</figcaption>
+</figure>
+
+<h4 id="st-zipper"><span class="num">3.16.4</span>Zippering<a class="anchor" href="#st-zipper" aria-label="Link to this section"></a></h4>
+
+<p>Snapping closes gaps but leaves the seams open in the mesh: the two sides meet without sharing an edge. Step 8 turns
+seams that line up into shared edges on the finished mesh, in the manner of progressive gap closing with edge splits
+<sup class="ref"><a href="#ref-36">[36]</a></sup> (<a href="#fig-sticky-zipper">Figure 15</a>). A boundary edge a→b (one triangle) is
+<strong>split</strong> at a boundary vertex v of another springl that runs against it, faces the same way, lies within the
+reach and projects inside the edge (more than a tenth of its length from either end): its triangle (a, b, c) becomes
+(a, v, c) and (v, b, c), and v moves halfway onto the edge. Two boundary edges x→u and w→x leaving one vertex within
+30° of each other have their far ends u and w <strong>merged</strong> at their midpoint (when they are within half the
+shorter edge), so the pair becomes one shared edge and the seam zips shut edge by edge. Each split and merge is checked
+before it is applied: no edge with more than two triangles or two running the same way, no pinched vertex, no triangle
+turned over or degenerate, no fold past <code>foldDegrees</code>. Operations are applied nearest first in sweeps, each
+touching a vertex at most once, until a sweep changes nothing. Regions, open edges and watertightness are then
+recomputed from the mesh, so zipped seams join their regions; the welds alone stay in <code>edgePartner</code> and in the
+stitched fraction.</p>
+
+<figure id="fig-sticky-zipper">
+  <img src="sticky-zipper.svg" width="1140" height="420" alt="Zippering a T-junction: (a) after snapping, B1 and B2 meet at v on A's long edge a b, which is still one edge; (b) A's triangle is split at v into (a, v, c) and (v, b, c); (c) the far ends of the edges leaving v are merged, so the seam is shared edges and the three springls are one region" loading="lazy">
+  <figcaption><span class="fig">Figure 15.</span> Zippering a T-junction. (a) After snapping, B1 and B2 meet at v on
+  A's long edge, which has no single partner (drawn a little apart). (b) A's triangle is split at v, which moves onto
+  the edge. (c) The far ends of edges leaving v alongside each other are merged: the seam is shared edges, and the three
+  springls are one region. Computed by <code>docs/make_sticky_diagrams.py</code>.</figcaption>
+</figure>
+
+<h4 id="st-snapfirst"><span class="num">3.16.5</span>Snapping before welding<a class="anchor" href="#st-snapfirst" aria-label="Link to this section"></a></h4>
+
+<p><code>snapFirst</code> reverses the order: before any welding, springl corners of different springls that welding would
+join (an edge ending at one runs against an edge starting at the other) and that lie within
+<code>snapFirstCornerFraction</code> (0.2) of their shorter edge of each other gather at their mean; with
+<code>snapFirstToEdges</code>, clusters then project onto the inside of a neighboring edge running against them; no
+springl may turn over. Welding then runs on the snapped springls. It is off: it did not beat welding first
+(<a href="#r-sticky">§4.10</a>).</p>
+
+<h4 id="st-display"><span class="num">3.16.6</span>Display and output<a class="anchor" href="#st-display" aria-label="Link to this section"></a></h4>
+
+<p>The sticky mesh replaces the springl layers in the 3D panels and saved frames, matcap shaded in its constellation's
+springl color with its wireframe, and every region is outlined in 3-pixel black: the edges only one of the region's
+triangles uses (stitched edges and the spokes of fanned springls are used by two). The panel header gives the
+stitched fraction, open edges, regions, the checks' counts, rounds, the snap and zipper counts, and the time. Save
+sticky PLY (or <code>--frames</code> with <code>--sticky</code>) writes the mesh as binary PLY: vertexes, faces with their
+springl, region and whether the region is watertight, and the open edges.</p>
+
 </section>
 
 <!-- ============================================================ 4 -->
@@ -1207,7 +1340,7 @@ triangles, on 8 threads of a 20-thread CPU: <code>enright-3d-mesh-tracking --no-
     <figcaption>Semi-Lagrangian DoubleWeave <a href="videos/semi-lagrangian-doubleweave.mp4">mp4</a></figcaption>
   </figure>
 </div>
-<p class="gallery-caption"><span class="fig">Figure 13.</span> 2D Enright test, 64² base grid, T = 8. Posters show t = 1.73.</p>
+<p class="gallery-caption"><span class="fig">Figure 16.</span> 2D Enright test, 64² base grid, T = 8. Posters show t = 1.73.</p>
 
 <div class="table-wrap"><table>
 <caption><span class="fig">Table 2.</span> 2D errors at t = T (shape errors in domain units; the circle has radius 0.15).</caption>
@@ -1282,7 +1415,7 @@ error and a lower max shape error.</p>
     <figcaption>Semi-Lagrangian DoubleWeave 3D <a href="videos/3d-semi-lagrangian-doubleweave.mp4">mp4</a></figcaption>
   </figure>
 </div>
-<p class="gallery-caption"><span class="fig">Figure 14.</span> 3D Enright test, T = 3, quad springls. Posters show t = T/2, when the sphere is stretched into a thin, curled disk.</p>
+<p class="gallery-caption"><span class="fig">Figure 17.</span> 3D Enright test, T = 3, quad springls. Posters show t = T/2, when the sphere is stretched into a thin, curled disk.</p>
 
 <div class="table-wrap"><table>
 <caption><span class="fig">Table 5.</span> 3D errors at t = T (shape errors in domain units; the sphere has radius 0.15).</caption>
@@ -1365,7 +1498,7 @@ enright-2d-adaptive-multi-springls --no-gui -j 4 -d 4 --frames &lt;dir&gt;</code
     <figcaption>Adaptive Multi-Object Springls <a href="videos/adaptive-multi-springls.mp4">mp4</a></figcaption>
   </figure>
 </div>
-<p class="gallery-caption"><span class="fig">Figure 15.</span> 2D multi-object Enright test, four
+<p class="gallery-caption"><span class="fig">Figure 18.</span> 2D multi-object Enright test, four
 regions, T = 8; uniform 256², adaptive 32² at depth 4. Posters show t = 1.73.</p>
 
 <div class="table-wrap"><table>
@@ -1476,7 +1609,7 @@ show the flow easing to rest at T/2 and turning back.</p>
     <figcaption>Stone, Hodge flow <a href="videos/stone-surf-springls.mp4">mp4</a></figcaption>
   </figure>
 </div>
-<p class="gallery-caption"><span class="fig">Figure 16.</span> The loop test with the puzzle piece on the
+<p class="gallery-caption"><span class="fig">Figure 19.</span> The loop test with the puzzle piece on the
 sphere and the stone (<code>--max-level 3</code>): the region (warm white), springls, contour (cyan),
 the Lagrangian reference (ivory) and the flow (dark fuchsia arrows). Posters show t = T/4.</p>
 
@@ -1499,7 +1632,7 @@ full-speed schedule.</caption>
 ninth of the earlier 0.033, in a third of the sub-steps. The largest error (0.14 h<sub>t</sub>) is the same at
 sub-steps of ⅓, 1 and 2 h<sub>t</sub>, and the particles themselves come back within 0.002 h<sub>t</sub>, so it is
 the rebuild's, not the motion's. On the stone the Hodge flow, not rigid,
-shears the piece into a long thin sliver by mid-loop (<a href="#i-results">Figure 16</a>), with springls
+shears the piece into a long thin sliver by mid-loop (<a href="#i-results">Figure 19</a>), with springls
 added as it stretches (960 at the peak); the reverse half brings it back within 0.014% of its area and a
 mean shape error of a fiftieth of an edge length (1.6 h<sub>t</sub> at most), against +0.40% and 0.231
 before. The 0.48% along the way is the smoothed flow's own compression, which it undoes on the way back.
@@ -1517,7 +1650,7 @@ earlier schedule).</p>
     <figcaption>Mesh Tracking 3D (semi-Lagrangian level set) <a href="videos/3d-mesh-tracking.mp4">mp4</a></figcaption>
   </figure>
 </div>
-<p class="gallery-caption"><span class="fig">Figure 17.</span> The 3D Enright test with mesh tracking, T = 3: the tracked
+<p class="gallery-caption"><span class="fig">Figure 20.</span> The 3D Enright test with mesh tracking, T = 3: the tracked
 mesh, green with its wireframe (with <code>--set checkMesh=1</code>, triangles that fold over or overlap are drawn
 red). The poster shows t = T/2.</p>
 
@@ -1551,6 +1684,71 @@ column-major so that vertex matches the reference the default tuning was chosen 
 comparisons used a velocity field sampled on the grid and the original adaptive refinement; the
 Enright examples now use the analytic velocity, and the adaptive grids keep a band around the
 springls, so current numbers differ from wedge's.</p>
+
+<h3 id="r-sticky"><span class="num">4.10</span>Sticky springls<a class="anchor" href="#r-sticky" aria-label="Link to this section"></a></h3>
+
+<p>Sticky springls are measured on <code>enright-3d-springls</code> (quad springls, 128³ grid) from checkpoints at
+t = 0.75 (8,582 springls, 34,400 springl edges) and t = 1.5 (9,689 springls, 38,600 edges), each resumed for one step
+and stitched; one run per row. <strong>Holes</strong> is the share of the drawn surface, in a 900-pixel frame at zoom 3,
+where the back faces show through a gap (light grey); it varies by about 0.1 points from run to run. Times are the
+stitching alone, with 16 threads on this machine.</p>
+
+<div class="table-wrap"><table>
+<caption><span class="fig">Table 12.</span> The pipeline stages, default settings (minOverlap 0.3, weakest-stitch bans).</caption>
+<thead><tr><th></th><th colspan="4" style="text-align:center">t = 0.75</th><th colspan="4" style="text-align:center">t = 1.5</th></tr>
+<tr><th>stages</th><th class="n">open edges</th><th class="n">regions</th><th class="n">holes</th><th class="n">time</th><th class="n">open edges</th><th class="n">regions</th><th class="n">holes</th><th class="n">time</th></tr></thead>
+<tbody>
+<tr><td>welding (1–6)</td><td class="n">12,418</td><td class="n">435</td><td class="n">1.70%</td><td class="n">236 ms</td><td class="n">13,484</td><td class="n">371</td><td class="n">4.02%</td><td class="n">343 ms</td></tr>
+<tr><td>+ snapping (7)</td><td class="n">12,332</td><td class="n">426</td><td class="n">0.75%</td><td class="n">343 ms</td><td class="n">13,470</td><td class="n">379</td><td class="n">1.82%</td><td class="n">450 ms</td></tr>
+<tr class="best"><td>+ zippering (8)</td><td class="n">4,004</td><td class="n">18</td><td class="n">0.24%</td><td class="n">936 ms</td><td class="n">4,956</td><td class="n">29</td><td class="n">0.55%</td><td class="n">1,232 ms</td></tr>
+</tbody></table></div>
+
+<p>Welding stitches 64–65% of the springl edges into 370–440 regions (Table 13). Snapping moves vertexes but no edge,
+so the open edges and regions stay, while the visible holes fall by more than half. Zippering joins the seams that
+snapping lined up: open edges fall by about two thirds, the regions to under thirty, and the holes by about another
+two thirds, to 0.24% and 0.55% of the surface. Every zipped mesh checked was a manifold, with no edge used twice the
+same way and none with more than two triangles. Zippering is the costly stage: it roughly triples the stitching time,
+since its sweeps rebuild the edge and vertex maps each time.</p>
+
+<figure id="fig-sticky-stages">
+  <img src="sticky-stages.jpg" width="1366" height="906" alt="The sticky mesh of enright-3d-springls at t = 0.75 (top) and t = 1.5 (bottom), zoom 3, after welding, after snapping and after zippering (left to right): light patches are gaps, black lines are region borders, and both shrink from left to right" loading="lazy">
+  <figcaption><span class="fig">Figure 21.</span> The sticky mesh of <code>enright-3d-springls</code> at t = 0.75 (top) and
+  t = 1.5 (bottom), zoom 3, after welding, after snapping and after zippering (left to right). Light patches are gaps,
+  where the back faces show through; black lines are region borders. Snapping closes most gaps along seams;
+  zippering removes most borders, leaving small loops of open edges.</figcaption>
+</figure>
+
+<div class="table-wrap"><table>
+<caption><span class="fig">Table 13.</span> Welding alone (steps 1–6): the overlap threshold and the ban.</caption>
+<thead><tr><th></th><th></th><th colspan="4" style="text-align:center">t = 0.75</th><th colspan="4" style="text-align:center">t = 1.5</th></tr>
+<tr><th>minOverlap</th><th>ban</th><th class="n">stitched</th><th class="n">regions</th><th class="n">holes</th><th class="n">time</th><th class="n">stitched</th><th class="n">regions</th><th class="n">holes</th><th class="n">time</th></tr></thead>
+<tbody>
+<tr><td>0.5</td><td>springls</td><td class="n">50.2%</td><td class="n">1,417</td><td class="n">2.21%</td><td class="n">89 ms</td><td class="n">50.8%</td><td class="n">1,417</td><td class="n">6.22%</td><td class="n">132 ms</td></tr>
+<tr><td>0.5</td><td>weakest</td><td class="n">52.5%</td><td class="n">1,015</td><td class="n">2.09%</td><td class="n">135 ms</td><td class="n">52.9%</td><td class="n">982</td><td class="n">6.45%</td><td class="n">156 ms</td></tr>
+<tr><td>0.3</td><td>springls</td><td class="n">61.3%</td><td class="n">895</td><td class="n">1.38%</td><td class="n">176 ms</td><td class="n">61.7%</td><td class="n">956</td><td class="n">3.89%</td><td class="n">192 ms</td></tr>
+<tr class="best"><td>0.3</td><td>weakest</td><td class="n">63.9%</td><td class="n">435</td><td class="n">1.70%</td><td class="n">236 ms</td><td class="n">65.1%</td><td class="n">371</td><td class="n">4.02%</td><td class="n">343 ms</td></tr>
+</tbody></table></div>
+
+<p>The overlap threshold matters most: from 0.5 to 0.3 the stitched fraction rises by 11 points. Banning only the
+weakest stitch at each problem, instead of every stitch of the springls involved, adds 2–3 points and halves the
+regions, as fewer good stitches go down with each bad one. Two things did not help welding. A larger capsule radius
+adds candidates but no welds, since the reach is also capped by the edge length. Lifting bans whose edges stayed open
+and checking again added about one point at two to five times the time: the stitches re-admitted mostly hit the same
+problem again. Of the open edges left after welding, a few percent of all edges are T-junctions that need several
+partners, and about as many are blocked by the rule that no weld gathers two corners of one springl; both are
+geometric mismatches between neighbors, which zippering resolves where the geometry allows.</p>
+
+<p>Snapping before welding (<a href="#st-snapfirst">§3.16.5</a>), measured before zippering was added, welded slightly
+more when kept tight (11,301 pairs against 11,035 at t = 0.75, corners within 0.2 of their edge, no vertex-to-edge
+moves) but left more holes; with step 7 after it, it was about even with welding first, and wider snapping (half the
+edge, or vertex-to-edge moves) distorted the springls enough that welding lost a third of its stitches. Placing
+corners at line crossings and clustering nearby open vertexes in step 7 doubled the open edges that end within 0.02 of
+a neighbor, but changed the visible holes by less than the run-to-run variation; a second snapping pass reaching 1.5
+times further cut the holes by a quarter to a third, and is available as <code>snapPasses</code>. In the frames, the holes
+left after zippering are mostly small closed loops of a few open edges, which the hole-filling triangulations surveyed
+by Attene et al. <sup class="ref"><a href="#ref-35">[35]</a></sup> would close; overlapping springls, whose open edges lie over
+a neighboring region, could instead be clipped and zippered as Turk and Levoy zipper overlapping range images
+<sup class="ref"><a href="#ref-37">[37]</a></sup>.</p>
 </section>
 
 <!-- ============================================================ 5 -->
@@ -1685,6 +1883,12 @@ Intrinsic springls track one region, and their fast marching runs on one thread.
   Algorithms," <em>SIAM Review</em>, 41(4):637–676, 1999.</li>
   <li id="ref-34">W. E. Lorensen and H. E. Cline, "Marching Cubes: A High Resolution 3D Surface Construction
   Algorithm," <em>Computer Graphics (SIGGRAPH)</em>, 21(4):163–169, 1987.</li>
+  <li id="ref-35">M. Attene, M. Campen, and L. Kobbelt, "Polygon Mesh Repairing: An Application Perspective,"
+  <em>ACM Computing Surveys</em>, 45(2):15:1–15:33, 2013.</li>
+  <li id="ref-36">P. Borodin, M. Novotni, and R. Klein, "Progressive Gap Closing for Mesh Repairing," in
+  <em>Advances in Modelling, Animation and Rendering</em>, Springer, 201–213, 2002.</li>
+  <li id="ref-37">G. Turk and M. Levoy, "Zippered Polygon Meshes from Range Images," in <em>Proceedings of SIGGRAPH
+  94</em>, ACM, 311–318, 1994.</li>
 </ol>
 </section>
 
@@ -1785,7 +1989,9 @@ methods and a 32³ base grid for the adaptive ones, refined <code>--max-depth</c
 256³ equivalent). <code>--csv</code>, <code>--frames</code>, <code>--frame-size</code>, <code>--paused</code> and <code>--exit-when-done</code> work as in
 2D; <code>--zoom</code>, <code>--hide iso,primal,dual</code>, <code>--particles</code> (particles are hidden by default)
 and <code>--capsules</code> / <code>--no-capsules</code> (capsules are on by default for the DoubleWeave methods) set
-the initial view.</p>
+the initial view. <code>--sticky</code> draws sticky springls (<a href="#sticky">§3.16</a>) in place of the springls; with
+<code>--frames</code>, each frame also saves every run's sticky mesh as <code>sticky_&lt;method&gt;_&lt;frame&gt;.ply</code>.
+In the GUI, Sticky (with its Min Overlap slider and Save sticky PLY) does the same.</p>
 
 <p><strong>GUI controls:</strong> Space pauses, left-drag rotates, right-drag (or shift-drag) pans, the scroll wheel
 zooms, R resets the view. The sidebar has the Re-sampling switch, the quad / triangle choice
