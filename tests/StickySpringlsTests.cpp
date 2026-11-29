@@ -1,6 +1,7 @@
 // Sticky springls: neighboring springls snap together into watertight mesh regions.
 #include "Check.hpp"
 
+#include <spatial/SpringlHashGrid3D.hpp>
 #include <springl/StickySpringls3D.hpp>
 
 #include <array>
@@ -208,4 +209,22 @@ TEST(StickySpringlsCubeWeldsWithoutBreaks)
     CHECK(s.overlapsAvoided == 0);
     CHECK(s.topologyAvoided == 0);
     CHECK(Watertight(s));
+}
+
+TEST(StickySpringlsReuseSpringlGrid)
+{
+    // Correspondences found through a caller's springl index (the simulation's) match the stitcher's own.
+    Manifold3D m = CubeSpringls(0.9f);
+    for (size_t i = 0; i < m.springlVertexes.size(); i++) m.springlVertexes[i] += 0.01f * Vec3(std::sin(1.7f * i), std::cos(2.3f * i), std::sin(0.9f * i + 1.0f));
+    m.updateNormals();
+    SpringlHashGrid3D grid;
+    grid.update(m.springlParticles, m.springlVertexes, m.springlStart);
+    const StickySpringls own = StitchSpringls(m), reused = StitchSpringls(m, {}, &grid);
+    CHECK(!own.reusedGrid);
+    CHECK(reused.reusedGrid);
+    CHECK(reused.correspondences == own.correspondences);
+    CHECK(reused.candidatePairs == own.candidatePairs);
+    CHECK(reused.edgePartner == own.edgePartner);
+    CHECK(reused.vertexes == own.vertexes);
+    CHECK(reused.triangles == own.triangles);
 }

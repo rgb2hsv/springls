@@ -165,6 +165,12 @@ public:
     uint64_t getIteration() const { return mIteration; }
     // Number of advection sub-steps (advect() calls) so far.
     uint64_t getAdvectionSubstepCount() const { return mAdvectionSubstepCount; }
+    // The springl index as last refreshed, and whether it still indexes the current springls: refreshed since the
+    // last advection, with no springl added or removed since (relaxation may still have moved vertexes a little).
+    // At the end of a step with resampling it is (fill refreshes it last), so sticky springls query it instead of
+    // indexing the springls again.
+    const SpringlHashGrid3D &springlGrid() const { return mSpringlGrid; }
+    bool springlGridCurrent() const { return mSpringlGridSubstep == mAdvectionSubstepCount; }
     bool isScheduleComplete() const { return mSchedule.weight && mSimulationTime >= mSchedule.endTime; }
     // Size class of a springl (1 for uniform springls; the cell size where it was created for
     // adaptive springls). Element sizes and resampling distances scale with it.
@@ -192,6 +198,9 @@ protected:
     // Up to tuning.maxNearestNeighbors edges of other springls near each arm vertex.
     std::vector<std::vector<SpringlEdge>> mNearestNeighbors;
     SpringlHashGrid3D mSpringlGrid;
+    // Sub-step count when mSpringlGrid was refreshed (kStaleSpringlGrid once springls are added or removed).
+    static constexpr uint64_t kStaleSpringlGrid = ~0ull;
+    uint64_t mSpringlGridSubstep = kStaleSpringlGrid;
     // Size classes, parallel to the springls when mScaledSpringls.
     bool mScaledSpringls = false;
     std::vector<float> mSpringlScales;
@@ -245,7 +254,11 @@ protected:
     // The particle-sample correction (see Tuning::springlCorrection) from the springls with
     // include(springl) (all if empty); returns how many band voxels changed sign.
     int correctSignsFromSpringls(const std::function<bool(size_t)> &include = nullptr);
-    void refreshSpringlGrid() { mSpringlGrid.update(mManifold.springlParticles, mManifold.springlVertexes, mManifold.springlStart); }
+    void refreshSpringlGrid()
+    {
+        mSpringlGrid.update(mManifold.springlParticles, mManifold.springlVertexes, mManifold.springlStart);
+        mSpringlGridSubstep = mAdvectionSubstepCount;
+    }
     // Unsigned distance to the springls with include(springl), near the current level set's
     // interface (maxDistance elsewhere). maxDistance < 0 uses tuning.unsignedMaxDistance.
     void updateUnsignedLevelSet(float maxDistance = -1.0f, const std::function<bool(size_t)> &include = {});

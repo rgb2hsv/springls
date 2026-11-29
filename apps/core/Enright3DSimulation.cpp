@@ -97,8 +97,11 @@ void Enright3DSimulation::updateSticky()
         mStickyMs = 0.0;
         return;
     }
+    // The simulation's springl index, when it still covers the springls (it does at the end of a step that
+    // resampled), so the springls are not indexed twice.
+    const SpringlHashGrid3D *grid = mSim->springlGridCurrent() ? &mSim->springlGrid() : nullptr;
     const auto start = std::chrono::steady_clock::now();
-    mSticky = std::make_shared<const StickySpringls>(StitchSpringls(mSim->getManifold(), mStickyOptions));
+    mSticky = std::make_shared<const StickySpringls>(StitchSpringls(mSim->getManifold(), mStickyOptions, grid));
     mStickyMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 

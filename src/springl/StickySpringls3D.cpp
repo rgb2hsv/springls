@@ -3,8 +3,10 @@
 #include <core/Common.hpp>
 #include <io/Ply.hpp>
 #include <lod/MeshCheck3D.hpp>
+#include <spatial/SpringlHashGrid3D.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -16,6 +18,9 @@ namespace
 constexpr uint32_t kNone = ~0u;
 // Welds that snap closer than this (voxels, per axis) are one vertex.
 constexpr float kDuplicateDistance = 1E-5f;
+// A reused springl index searches this much (a fraction of the reach) beyond the reach: relaxation may have moved
+// the springls a little since it was built.
+constexpr float kGridSlack = 0.5f;
 
 // Uniform hash of springl edges by the cells their bounding boxes touch, as a sorted (cell, edge) list.
 class EdgeHash
@@ -124,8 +129,9 @@ float ProjectedOverlap(const Vec3 &a, const Vec3 &b, const Vec3 &c, const Vec3 &
 }
 }  // namespace
 
-StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options)
+StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options, const SpringlHashGrid3D *grid)
 {
+    const auto started = std::chrono::steady_clock::now();
     StickySpringls out;
     const size_t N = m.springlCount();
     const size_t C = m.springlVertexes.size();
@@ -156,8 +162,13 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options)
     if (edges.empty()) return out;
     // Two springls' capsules touch when their gap is under twice the capsule radius.
     const float tolerance = 2.0f * std::max(0.0f, options.capsuleRadius);
-    const float cell = std::max({tolerance, static_cast<float>(lengthSum / static_cast<double>(edges.size())), 1E-3f});
-    const EdgeHash hash(m.springlVertexes, edges, next, cell);
+    // The springls are indexed here unless the caller's index (the simulation's) already covers them.
+    std::optional<EdgeHash> hash;
+    if (!grid) {
+        const float cell = std::max({tolerance, static_cast<float>(lengthSum / static_cast<double>(edges.size())), 1E-3f});
+        hash.emplace(m.springlVertexes, edges, next, cell);
+    }
+    out.reusedGrid = grid != nullptr;
 
     // 1. Each vertex's closest edge on every neighboring springl of its constellation, within the tolerance (2 r).
     struct Correspondence {
@@ -174,7 +185,19 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options)
         // No farther than the vertex's longer edge: finer (adaptive) springls reach less far.
         const float reach = std::min(tolerance, std::max(distance(p, m.springlVertexes[prev[v]]), distance(p, m.springlVertexes[next[v]])));
         std::vector<Correspondence> &found = corresponding[v];
-        hash.query(p, reach, [&](uint32_t f) {
+        if (grid) {
+            // The closest edge of each other springl, nearest first. The index may predate the last relaxation,
+            // so the search reaches kGridSlack further and the distances (from the current vertexes) decide.
+            std::vector<SpringlEdge> near;
+            grid->nearestEdges(
+                m.springlParticles, m.springlVertexes, p, reach * (1.0f + kGridSlack), n, std::numeric_limits<size_t>::max(),
+                [&](size_t other) { return included[other] && group(static_cast<uint32_t>(other)) == group(n); }, near);
+            for (const SpringlEdge &e : near) {
+                if (e.distanceSqr <= reach * reach) found.push_back({e.springl, m.springlStart[e.springl] + static_cast<uint32_t>(e.edge), e.distanceSqr});
+            }
+            continue;
+        }
+        hash->query(p, reach, [&](uint32_t f) {
             const uint32_t other = m.vertexSpringl[f];
             if (other == n || group(other) != group(n)) return;
             const float d2 = SegmentDistanceSqr(m.springlVertexes[f], m.springlVertexes[next[f]], p);
@@ -199,6 +222,7 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options)
         }
     }
     corresponding = {};
+    out.correspondenceMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
     std::sort(pairs.begin(), pairs.end());
     pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
     out.candidatePairs = pairs.size();

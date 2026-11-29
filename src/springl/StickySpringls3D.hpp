@@ -31,6 +31,8 @@
 
 namespace springls
 {
+class SpringlHashGrid3D;
+
 struct StickyOptions {
     float capsuleRadius = 0.5f;  // springls weld within twice this (vertex to edge, voxels)
     float minOverlap = 0.5f;  // smallest overlap of a stitched edge pair, as a fraction of the longer edge
@@ -72,6 +74,8 @@ struct StickySpringls {
     size_t topologyAvoided = 0;  // non-manifold or misoriented edges and pinched vertexes found (likewise)
     int rounds = 0;              // selection rounds run
     size_t duplicatesMerged = 0; // welds merged because they snapped to the same point
+    bool reusedGrid = false;       // correspondences found through the caller's springl index
+    double correspondenceMs = 0.0; // time to index the springls (unless reused) and find the correspondences
     size_t closedRegions() const
     {
         size_t n = 0;
@@ -82,8 +86,10 @@ struct StickySpringls {
     double stitchedFraction() const { return edgeCount > 0 ? 2.0 * static_cast<double>(stitchedPairs) / static_cast<double>(edgeCount) : 0.0; }
 };
 
-// Stitches the springls of `manifold` (unchanged) into a sticky mesh.
-StickySpringls StitchSpringls(const Manifold3D &manifold, const StickyOptions &options = {});
+// Stitches the springls of `manifold` (unchanged) into a sticky mesh. `grid`, when given, is an index over exactly
+// these springls (the simulation's own, SpringLevelSet3D::springlGrid()): the vertex / edge correspondences are
+// found through it instead of indexing the springls again. Its springls may have moved slightly since it was built.
+StickySpringls StitchSpringls(const Manifold3D &manifold, const StickyOptions &options = {}, const SpringlHashGrid3D *grid = nullptr);
 // Writes the sticky mesh as binary PLY: vertex (x, y, z), face (vertex_indices, springl, region, closed:
 // 1 in a watertight region) and open_edge (vertex1, vertex2), with the stitch statistics as comments.
 bool WriteStickyPly(std::ostream &out, const StickySpringls &sticky, std::string &error);

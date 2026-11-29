@@ -90,6 +90,7 @@ bool SpringLevelSet3D::saveState(std::ostream &state, std::ostream &levelSets, s
 
 bool SpringLevelSet3D::loadState(std::istream &state, std::istream &levelSets, std::string &error)
 {
+    mSpringlGridSubstep = kStaleSpringlGrid;
     try {
         cereal::PortableBinaryInputArchive ar(state);
         std::string magic, name;
@@ -563,6 +564,7 @@ bool AdaptiveDweaveLevelSet3D::savePart(StatePart part, std::ostream &out, const
 
 bool AdaptiveDweaveLevelSet3D::loadParts(const std::array<std::istream *, kStatePartCount> &in, const std::string &source, std::string &error)
 {
+    mSpringlGridSubstep = kStaleSpringlGrid;
     const auto stream = [&](StatePart part) -> std::istream & { return *in[static_cast<size_t>(part)]; };
     // Everything is read into a copy and moved in at the end, so a failure leaves this simulation as it was.
     AdaptiveDweaveLevelSet3D next(*this);

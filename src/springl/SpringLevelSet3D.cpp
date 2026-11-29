@@ -77,6 +77,7 @@ SpringLevelSet3D::SpringLevelSet3D(ElementType elementType) { mManifold.elementT
 
 size_t SpringLevelSet3D::appendSpringl(const Vec3 &particle, std::span<const Vec3> vertexes, float scale)
 {
+    mSpringlGridSubstep = kStaleSpringlGrid;
     const int K = static_cast<int>(vertexes.size());
     assert(K >= 3 && K <= kMaxSpringlSize);
     Manifold3D &m = mManifold;
@@ -102,6 +103,7 @@ size_t SpringLevelSet3D::appendSpringl(const Vec3 &particle, std::span<const Vec
 
 void SpringLevelSet3D::clearSpringls()
 {
+    mSpringlGridSubstep = kStaleSpringlGrid;
     Manifold3D &m = mManifold;
     m.springlParticles.clear();
     m.clearSpringlVertexes();
@@ -116,6 +118,7 @@ void SpringLevelSet3D::clearSpringls()
 
 void SpringLevelSet3D::compactSpringls(const std::vector<uint8_t> &keep)
 {
+    mSpringlGridSubstep = kStaleSpringlGrid;
     Manifold3D &m = mManifold;
     const size_t N = m.springlParticles.size();
     assert(keep.size() == N);
@@ -187,6 +190,7 @@ void SpringLevelSet3D::resetTrackingIdentity()
 
 bool SpringLevelSet3D::init()
 {
+    mSpringlGridSubstep = kStaleSpringlGrid;
     if (mInitialLevelSet.empty()) return false;
     mSimulationTime = 0.0;
     mIteration = 0;
