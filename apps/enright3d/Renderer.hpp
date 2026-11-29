@@ -40,7 +40,7 @@ struct Visibility {
     // Vertexes within 2 capsuleRadius of an edge on a neighboring springl correspond; oppositely wound edge pairs
     // whose projections overlap by more than stickyOverlap of the longer edge weld at their midpoints. Drawn in
     // place of every springl layer (the originals are hidden), per constellation as primal / dual select:
-    // watertight regions in green, the rest in the constellation's springl color, with the mesh's wireframe.
+    // in the constellation's springl color, with the mesh's wireframe and each welded region outlined in thick black.
     bool sticky = false;
     float stickyOverlap = 0.5f;
 };

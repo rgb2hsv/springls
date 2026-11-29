@@ -32,6 +32,7 @@
 #include <iomanip>
 #include <memory>
 #include <sstream>
+#include <tuple>
 
 namespace enright3d
 {
@@ -71,8 +72,9 @@ const Vec3 kBadColor(0.9f, 0.1f, 0.1f);       // tracked mesh triangles that fol
 const Vec3 kTrackedTint(0.36f, 0.72f, 0.42f);  // the tracked mesh's surface (matcap tinted green)
 const Vec3 kTrackedWireColor(0.66f, 0.68f, 0.70f);  // its wireframe, lighter than the iso-surface's
 constexpr float kWirePixels = 1.0f;
-const Vec3 kStickyClosedTint(0.36f, 0.72f, 0.42f);  // sticky springl regions that close up (watertight)
 const Vec3 kStickyWireColor(0.25f, 0.25f, 0.28f);
+const Vec3 kStickyBorderColor(0.0f, 0.0f, 0.0f);  // outline of each welded region (edges only one of its triangles uses)
+constexpr float kStickyBorderPixels = 3.0f;
 
 
 // Colors from the toybox palette (common/Palette.hpp), shared by every window: springls (tints of the
@@ -385,7 +387,7 @@ struct RunGeometry {
     const StickySpringls *stickySource = nullptr;  // the run's sticky springls the buffers were built from
     GpuMesh iso, isoWire, tracked, trackedWire, trackedBad, trackedBadWire;
     // Sticky springls per constellation: closed (watertight) and open regions, and the mesh's wireframe.
-    std::array<GpuMesh, kConstellationCount> stickyClosed, stickyOpen, stickyWire;
+    std::array<GpuMesh, kConstellationCount> stickySurface, stickyWire, stickyBorder;
     std::string stickySummary;  // header line (empty when sticky springls are off)
     std::shared_ptr<const StickySpringls> stickyMesh;  // the stitched mesh (null when off), from the run snapshot
     std::array<GpuMesh, kConstellationCount> springls, capsuleMeshes, particles;
@@ -399,9 +401,9 @@ struct RunGeometry {
         trackedBad.release();
         trackedBadWire.release();
         for (size_t w = 0; w < kConstellationCount; w++) {
-            stickyClosed[w].release();
-            stickyOpen[w].release();
+            stickySurface[w].release();
             stickyWire[w].release();
+            stickyBorder[w].release();
         }
         for (size_t w = 0; w < kConstellationCount; w++) {
             springls[w].release();
@@ -517,7 +519,7 @@ struct RunGeometry {
     {
         stickySummary.clear();
         stickyMesh = run.sticky;
-        std::array<Vertexes, kConstellationCount> closed, open, wire;
+        std::array<Vertexes, kConstellationCount> surface, wire, border;
         if (stickyMesh) {
             const Manifold3D &m = run.manifold;
             const bool tagged = m.springlConstellations.size() == m.springlCount();
@@ -534,13 +536,43 @@ struct RunGeometry {
                 const auto &t = s.triangles[f];
                 const uint32_t n = s.triangleSpringl[f];
                 const size_t w = tagged ? std::min<size_t>(m.springlConstellations[n], kConstellationCount - 1) : 0;
-                const int region = s.springlRegion[n];
-                Vertexes &out = (region >= 0 && s.regionClosed[region]) ? closed[w] : open[w];
-                for (uint32_t v : t) Push(out, s.vertexes[v], normals[v]);
+                for (uint32_t v : t) Push(surface[w], s.vertexes[v], normals[v]);
                 for (int k = 0; k < 3; k++) {
                     Push(wire[w], s.vertexes[t[k]], Vec3::UnitZ());
                     Push(wire[w], s.vertexes[t[(k + 1) % 3]], Vec3::UnitZ());
                 }
+            }
+            // Region borders: per region, the edges only one of its triangles uses. Stitched edges and the spokes
+            // of fanned springls are shared by two, so what is left outlines each welded region.
+            struct RegionEdge {
+                int region;
+                uint32_t a, b;
+                uint32_t constellation;
+                bool operator<(const RegionEdge &o) const { return std::tie(region, a, b) < std::tie(o.region, o.a, o.b); }
+                bool same(const RegionEdge &o) const { return region == o.region && a == o.a && b == o.b; }
+            };
+            std::vector<RegionEdge> edges;
+            edges.reserve(3 * s.triangles.size());
+            for (size_t f = 0; f < s.triangles.size(); f++) {
+                const auto &t = s.triangles[f];
+                const uint32_t n = s.triangleSpringl[f];
+                const uint32_t w = tagged ? std::min<uint32_t>(m.springlConstellations[n], kConstellationCount - 1) : 0;
+                // Skipped springls (region -1) form no region; each is outlined on its own.
+                const int region = s.springlRegion[n] >= 0 ? s.springlRegion[n] : -1 - static_cast<int>(n);
+                for (int k = 0; k < 3; k++) {
+                    const uint32_t u = t[k], v = t[(k + 1) % 3];
+                    edges.push_back({region, std::min(u, v), std::max(u, v), w});
+                }
+            }
+            std::sort(edges.begin(), edges.end());
+            for (size_t i = 0; i < edges.size();) {
+                size_t j = i + 1;
+                while (j < edges.size() && edges[j].same(edges[i])) j++;
+                if (j == i + 1) {
+                    Push(border[edges[i].constellation], s.vertexes[edges[i].a], Vec3::UnitZ());
+                    Push(border[edges[i].constellation], s.vertexes[edges[i].b], Vec3::UnitZ());
+                }
+                i = j;
             }
             std::ostringstream line;
             line << std::fixed << std::setprecision(1) << "sticky: " << 100.0 * s.stitchedFraction() << " % of edges stitched, " << s.openEdges.size()
@@ -550,9 +582,9 @@ struct RunGeometry {
             stickySummary = line.str();
         }
         for (size_t w = 0; w < kConstellationCount; w++) {
-            stickyClosed[w].upload(closed[w]);
-            stickyOpen[w].upload(open[w]);
+            stickySurface[w].upload(surface[w]);
             stickyWire[w].upload(wire[w]);
+            stickyBorder[w].upload(border[w]);
         }
     }
 };
@@ -725,10 +757,8 @@ struct Renderer::Impl {
                 const float layer = (w == static_cast<size_t>(Constellation::Dual) ? kLayerEpsilonVoxels : 0.0f) * depthPerVoxel;
                 glUseProgram(surface.id);
                 glUniform1f(surface.at("uDepthBias"), layer);
-                SetVec3(surface.at("uTint"), kStickyClosedTint);
-                g.stickyClosed[w].draw(GL_TRIANGLES);
                 SetVec3(surface.at("uTint"), kSpringlColors[w]);
-                g.stickyOpen[w].draw(GL_TRIANGLES);
+                g.stickySurface[w].draw(GL_TRIANGLES);
                 glUseProgram(line.id);
                 glUniformMatrix4fv(line.at("uMvp"), 1, GL_FALSE, mvp.data());
                 glUniform2f(line.at("uViewport"), static_cast<float>(viewport[2]), static_cast<float>(viewport[3]));
@@ -736,6 +766,11 @@ struct Renderer::Impl {
                 glUniform1f(line.at("uDepthBias"), layer - kLineBiasVoxels * depthPerVoxel);
                 SetVec3(line.at("uTint"), kStickyWireColor);
                 g.stickyWire[w].draw(GL_LINES);
+                // Each welded region's outline, thick and black, in front of the wireframe.
+                glUniform1f(line.at("uWidth"), kStickyBorderPixels * devicePixelRatio);
+                glUniform1f(line.at("uDepthBias"), layer - 2.0f * kLineBiasVoxels * depthPerVoxel);
+                SetVec3(line.at("uTint"), kStickyBorderColor);
+                g.stickyBorder[w].draw(GL_LINES);
             }
             glUseProgram(surface.id);
         }
