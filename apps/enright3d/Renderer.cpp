@@ -578,7 +578,15 @@ struct RunGeometry {
             line << std::fixed << std::setprecision(1) << "sticky: " << 100.0 * s.stitchedFraction() << " % of edges stitched, " << s.openEdges.size()
                  << " open, " << s.regionClosed.size() << " regions (" << s.closedRegions() << " watertight), " << s.vertexes.size() << " vertexes\n"
                  << "sticky: avoided " << s.foldsAvoided << " folds, " << s.overlapsAvoided << " overlaps, " << s.topologyAvoided << " topology breaks; " << s.rounds
-                 << " rounds, " << ms << " ms";
+                 << " rounds, ";
+            if (s.snapFirstMs > 0.0) {
+                line << "snapped first: " << s.clusteredVertexes << " corners gathered, " << s.cornersOnEdges << " onto edges, " << s.snapsShortened
+                     << " shortened, " << s.snapsUndone << " undone, ";
+            } else {
+                line << "snapped " << s.snappedVertexes << " vertexes (" << s.cornersSnapped << " corners, " << s.clusteredVertexes << " clustered, "
+                     << s.snapsShortened << " shortened), ";
+            }
+            line << "zipped " << s.zipperSplits << " splits, " << s.zipperMerges << " merges, " << ms << " ms";
             stickySummary = line.str();
         }
         for (size_t w = 0; w < kConstellationCount; w++) {

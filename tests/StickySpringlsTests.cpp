@@ -127,6 +127,7 @@ TEST(StickySpringlsNeedsMinOverlap)
         m.updateNormals();
         StickyOptions options;
         options.minOverlap = minOverlap;
+        options.snapFirst = false;  // the welding threshold alone
         return StitchSpringls(m, options).stitchedPairs;
     };
     // Half the edge.
@@ -208,6 +209,208 @@ TEST(StickySpringlsSeparateRegionsMayOverlap)
     CHECK(crosses);
 }
 
+TEST(StickySpringlsSnapClosesTJunctions)
+{
+    // A tall quad A (x in [0, 2]) beside two short quads B1 and B2 stacked along its right edge: a T-junction.
+    // With A's welds held off, the open edges' vertexes snap onto each other's edges by projection, closing the
+    // gap along x = 2 without merging anything.
+    Manifold3D m;
+    AddQuad(m, {Vec3(0, 0, 0), Vec3(2, 0, 0), Vec3(2, 2, 0), Vec3(0, 2, 0)}, 0.95f);
+    AddQuad(m, {Vec3(2, 0, 0), Vec3(3, 0, 0), Vec3(3, 1, 0), Vec3(2, 1, 0)}, 0.95f);
+    AddQuad(m, {Vec3(2, 1, 0), Vec3(3, 1, 0), Vec3(3, 2, 0), Vec3(2, 2, 0)}, 0.95f);
+    m.updateNormals();
+    StickyOptions options;
+    options.snapFirst = false;   // step 7: snapping after welding
+    options.zipperOpenEdges = false;
+    options.minOverlap = 0.99f;  // A welds to neither (B1 and B2 still weld to each other along y = 1)
+    const StickySpringls s = StitchSpringls(m, options);
+    CHECK(s.stitchedPairs == 1);
+    CHECK(s.regionClosed.size() == 2);
+    CHECK(s.springlRegion[1] == s.springlRegion[2] && s.springlRegion[0] != s.springlRegion[1]);
+    CHECK(s.snappedVertexes > 0);
+    CHECK(s.snapsUndone == 0);
+    // Every vertex near the seam lies on one line, x = const.
+    float lo = 1e9f, hi = -1e9f;
+    for (const Vec3 &p : s.vertexes) {
+        if (p.x() > 1.8f && p.x() < 2.2f) {
+            lo = std::min(lo, p.x());
+            hi = std::max(hi, p.x());
+        }
+    }
+    CHECK(hi - lo < 1e-4f);
+    // Along the seam, the corners of A and of B1 / B2 (0.025 apart in y) gather into one point at each end.
+    CHECK((s.vertexes[s.cornerVertex[1]] - s.vertexes[s.cornerVertex[4]]).norm() < 1e-4f);   // A (2, 0), B1 (2, 0)
+    CHECK((s.vertexes[s.cornerVertex[2]] - s.vertexes[s.cornerVertex[11]]).norm() < 1e-4f);  // A (2, 2), B2 (2, 2)
+    CHECK(s.clusteredVertexes >= 4);
+    // Off, the gap stays: A ends at x = 1.95 and B1, B2 start at x = 2.025.
+    options.snapOpenEdges = false;
+    const StickySpringls apart = StitchSpringls(m, options);
+    CHECK(apart.snappedVertexes == 0);
+    lo = 1e9f;
+    hi = -1e9f;
+    for (const Vec3 &p : apart.vertexes) {
+        if (p.x() > 1.8f && p.x() < 2.2f) {
+            lo = std::min(lo, p.x());
+            hi = std::max(hi, p.x());
+        }
+    }
+    CHECK(hi - lo > 0.07f);
+}
+
+TEST(StickySpringlsSnapCornersMeet)
+{
+    // Three unit quads around the corner (1, 1), 0.05 apart and never welded: A at the origin, B to its right, D
+    // above it. A's corner has two open edges, each paired with a neighbor's, and goes to where their average
+    // lines (x = 1.025 and y = 1.025) cross; B's and D's corners there go to the same point.
+    Manifold3D m;
+    AddQuad(m, {Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(1, 1, 0), Vec3(0, 1, 0)}, 1.0f);
+    AddQuad(m, {Vec3(1.05f, 0, 0), Vec3(2.05f, 0, 0), Vec3(2.05f, 1, 0), Vec3(1.05f, 1, 0)}, 1.0f);
+    AddQuad(m, {Vec3(0, 1.05f, 0), Vec3(1, 1.05f, 0), Vec3(1, 2.05f, 0), Vec3(0, 2.05f, 0)}, 1.0f);
+    m.updateNormals();
+    StickyOptions options;
+    options.snapFirst = false;   // step 7: snapping after welding
+    options.minOverlap = 1.01f;  // no welds
+    const StickySpringls s = StitchSpringls(m, options);
+    CHECK(s.stitchedPairs == 0);
+    CHECK(s.cornersSnapped >= 1);
+    const Vec3 corner(1.025f, 1.025f, 0.0f);
+    CHECK((s.vertexes[s.cornerVertex[2]] - corner).norm() < 1e-3f);   // A's (1, 1)
+    CHECK((s.vertexes[s.cornerVertex[7]] - corner).norm() < 1e-3f);   // B's (1.05, 1)
+    CHECK((s.vertexes[s.cornerVertex[9]] - corner).norm() < 1e-3f);   // D's (1, 1.05)
+    CHECK(s.snapsUndone == 0);
+}
+
+TEST(StickySpringlsSnapSecondPassReachesFurther)
+{
+    // Two large quads 1.2 apart, past the reach (twice the capsule radius: 1) of welding and of the first snap: only
+    // the second snap pass, reaching 1.5, closes the gap, on the line halfway between (x = 10.6).
+    Manifold3D m;
+    AddQuad(m, {Vec3(0, 0, 0), Vec3(10, 0, 0), Vec3(10, 10, 0), Vec3(0, 10, 0)}, 1.0f);
+    AddQuad(m, {Vec3(11.2f, 0, 0), Vec3(21.2f, 0, 0), Vec3(21.2f, 10, 0), Vec3(11.2f, 10, 0)}, 1.0f);
+    m.updateNormals();
+    StickyOptions options;
+    options.snapPasses = 1;
+    const StickySpringls once = StitchSpringls(m, options);
+    CHECK(once.stitchedPairs == 0);
+    CHECK_NEAR(once.vertexes[once.cornerVertex[1]].x(), 10.0, 1e-4);
+    options.snapPasses = 2;
+    const StickySpringls twice = StitchSpringls(m, options);
+    CHECK(twice.stitchedPairs == 0);
+    for (uint32_t corner : {1u, 2u, 4u, 7u}) CHECK_NEAR(twice.vertexes[twice.cornerVertex[corner]].x(), 10.6, 1e-4);
+}
+
+TEST(StickySpringlsZipperClosesTJunctions)
+{
+    // The T-junction again, A held off welding: after snapping, A's long edge is split where B1 and B2 meet, and the
+    // seam zips into shared edges, so the three springls become one region with no open edge along x = 2.
+    Manifold3D m;
+    AddQuad(m, {Vec3(0, 0, 0), Vec3(2, 0, 0), Vec3(2, 2, 0), Vec3(0, 2, 0)}, 0.95f);
+    AddQuad(m, {Vec3(2, 0, 0), Vec3(3, 0, 0), Vec3(3, 1, 0), Vec3(2, 1, 0)}, 0.95f);
+    AddQuad(m, {Vec3(2, 1, 0), Vec3(3, 1, 0), Vec3(3, 2, 0), Vec3(2, 2, 0)}, 0.95f);
+    m.updateNormals();
+    StickyOptions options;
+    options.minOverlap = 0.99f;
+    const StickySpringls s = StitchSpringls(m, options);
+    CHECK(s.zipperSplits >= 1);
+    CHECK(s.regionClosed.size() == 1);
+    CHECK(s.springlRegion[0] == s.springlRegion[1] && s.springlRegion[1] == s.springlRegion[2]);
+    for (const auto &e : s.openEdges) CHECK(!(std::abs(s.vertexes[e[0]].x() - 2.0f) < 0.1f && std::abs(s.vertexes[e[1]].x() - 2.0f) < 0.1f));
+    // Still a manifold mesh: every directed edge once, every edge in at most two triangles.
+    std::map<std::pair<uint32_t, uint32_t>, int> directed;
+    for (const auto &t : s.triangles) {
+        for (int k = 0; k < 3; k++) directed[{t[k], t[(k + 1) % 3]}]++;
+    }
+    for (const auto &[edge, count] : directed) CHECK(count == 1);
+    for (size_t t = 0; t < s.triangles.size(); t++) {
+        const auto &tri = s.triangles[t];
+        const Vec3 n = (s.vertexes[tri[1]] - s.vertexes[tri[0]]).cross(s.vertexes[tri[2]] - s.vertexes[tri[0]]);
+        CHECK(n.z() > 0.0f);
+    }
+}
+
+TEST(StickySpringlsSnapNeverFolds)
+{
+    // Thin quad C (x in [1.9, 1.95]) lies over quad A, its left edge facing A's right edge (x = 2.4). Their average
+    // line is x = 2.15, past C's own right edge: snapped there in full, at a half (2.025) or at a quarter (1.9625),
+    // C's left corners would turn it over, so both snaps are undone and C keeps facing +z.
+    Manifold3D m;
+    AddQuad(m, {Vec3(0.4f, -5, 0), Vec3(2.4f, -5, 0), Vec3(2.4f, 7, 0), Vec3(0.4f, 7, 0)}, 1.0f);
+    AddQuad(m, {Vec3(1.9f, 0.5f, 0), Vec3(1.95f, 0.5f, 0), Vec3(1.95f, 1.5f, 0), Vec3(1.9f, 1.5f, 0)}, 1.0f);
+    m.updateNormals();
+    StickyOptions afterWelding;
+    afterWelding.snapFirst = false;  // step 7: snapping after welding
+    const StickySpringls s = StitchSpringls(m, afterWelding);
+    CHECK(s.stitchedPairs == 0);
+    CHECK(s.snapsUndone == 2);
+    CHECK(s.snappedVertexes == 0);
+    for (size_t t = 0; t < s.triangles.size(); t++) {
+        const auto &tri = s.triangles[t];
+        const Vec3 n = (s.vertexes[tri[1]] - s.vertexes[tri[0]]).cross(s.vertexes[tri[2]] - s.vertexes[tri[0]]);
+        CHECK(n.z() > 0.0f);
+    }
+    // Wider, C (x in [1.6, 1.95]) would fold in full (the average line, x = 2.0, is past 1.95) but not at a half:
+    // its left corners stop at x = 1.8.
+    Manifold3D wide;
+    AddQuad(wide, {Vec3(0.4f, -5, 0), Vec3(2.4f, -5, 0), Vec3(2.4f, 7, 0), Vec3(0.4f, 7, 0)}, 1.0f);
+    AddQuad(wide, {Vec3(1.6f, 0.5f, 0), Vec3(1.95f, 0.5f, 0), Vec3(1.95f, 1.5f, 0), Vec3(1.6f, 1.5f, 0)}, 1.0f);
+    wide.updateNormals();
+    const StickySpringls w = StitchSpringls(wide, afterWelding);
+    CHECK(w.snapsShortened == 2);
+    CHECK(w.snapsUndone == 0);
+    CHECK_NEAR(w.vertexes[w.cornerVertex[4]].x(), 1.8, 1e-4);
+    CHECK_NEAR(w.vertexes[w.cornerVertex[7]].x(), 1.8, 1e-4);
+}
+
+TEST(StickySpringlsSnapFirstGathersCorners)
+{
+    // Four quads around (1, 1), each shrunk to 0.9 so their corners sit 0.1 apart: snapping first gathers the four
+    // corners there at (1, 1), and welding then joins every shared edge into one vertex at the middle.
+    Manifold3D m;
+    AddQuad(m, {Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(1, 1, 0), Vec3(0, 1, 0)}, 0.9f);
+    AddQuad(m, {Vec3(1, 0, 0), Vec3(2, 0, 0), Vec3(2, 1, 0), Vec3(1, 1, 0)}, 0.9f);
+    AddQuad(m, {Vec3(1, 1, 0), Vec3(2, 1, 0), Vec3(2, 2, 0), Vec3(1, 2, 0)}, 0.9f);
+    AddQuad(m, {Vec3(0, 1, 0), Vec3(1, 1, 0), Vec3(1, 2, 0), Vec3(0, 2, 0)}, 0.9f);
+    m.updateNormals();
+    StickyOptions options;
+    options.snapFirst = true;
+    const StickySpringls s = StitchSpringls(m, options);
+    CHECK(s.clusteredVertexes >= 4);
+    CHECK(s.stitchedPairs == 4);
+    CHECK(s.regionClosed.size() == 1);
+    const uint32_t middle = s.cornerVertex[2];  // the first quad's (1, 1)
+    CHECK(s.cornerVertex[7] == middle && s.cornerVertex[8] == middle && s.cornerVertex[13] == middle);
+    CHECK((s.vertexes[middle] - Vec3(1, 1, 0)).norm() < 1e-4f);
+}
+
+TEST(StickySpringlsSnapFirstClosesTJunctions)
+{
+    // The T-junction of StickySpringlsSnapClosesTJunctions, snapped before welding (A welds to neither): A's corners
+    // gather with B1's and B2's outer ones, and the corner B1 and B2 share projects onto A's edge, so every vertex
+    // along the seam lies on one line.
+    Manifold3D m;
+    AddQuad(m, {Vec3(0, 0, 0), Vec3(2, 0, 0), Vec3(2, 2, 0), Vec3(0, 2, 0)}, 0.95f);
+    AddQuad(m, {Vec3(2, 0, 0), Vec3(3, 0, 0), Vec3(3, 1, 0), Vec3(2, 1, 0)}, 0.95f);
+    AddQuad(m, {Vec3(2, 1, 0), Vec3(3, 1, 0), Vec3(3, 2, 0), Vec3(2, 2, 0)}, 0.95f);
+    m.updateNormals();
+    StickyOptions options;
+    options.snapFirst = true;
+    options.snapFirstToEdges = true;
+    options.snapOpenEdges = false;  // snapping first alone
+    options.minOverlap = 0.99f;
+    const StickySpringls s = StitchSpringls(m, options);
+    CHECK(s.clusteredVertexes >= 4);
+    CHECK(s.cornersOnEdges >= 1);
+    CHECK(s.snapsUndone == 0);
+    float lo = 1e9f, hi = -1e9f;
+    for (const Vec3 &p : s.vertexes) {
+        if (p.x() > 1.8f && p.x() < 2.2f) {
+            lo = std::min(lo, p.x());
+            hi = std::max(hi, p.x());
+        }
+    }
+    CHECK(hi - lo < 1e-4f);
+}
+
 TEST(StickySpringlsDeduplicateVertexes)
 {
     // Two quads touching only at the corner (1, 1, 0): no edge pair stitches. Unchecked, the coincident corners
@@ -252,7 +455,9 @@ TEST(StickySpringlsReuseSpringlGrid)
     m.updateNormals();
     SpringlHashGrid3D grid;
     grid.update(m.springlParticles, m.springlVertexes, m.springlStart);
-    const StickySpringls own = StitchSpringls(m), reused = StitchSpringls(m, {}, &grid);
+    StickyOptions options;
+    options.snapFirst = false;  // snapping first moves the springls, so the index no longer matches them
+    const StickySpringls own = StitchSpringls(m, options), reused = StitchSpringls(m, options, &grid);
     CHECK(!own.reusedGrid);
     CHECK(reused.reusedGrid);
     CHECK(reused.correspondences == own.correspondences);
