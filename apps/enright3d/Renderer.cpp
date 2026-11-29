@@ -586,7 +586,9 @@ struct RunGeometry {
                 line << "snapped " << s.snappedVertexes << " vertexes (" << s.cornersSnapped << " corners, " << s.clusteredVertexes << " clustered, "
                      << s.snapsShortened << " shortened), ";
             }
-            line << "zipped " << s.zipperSplits << " splits, " << s.zipperMerges << " merges, " << ms << " ms";
+            line << "zipped " << s.zipperSplits << " splits, " << s.zipperMerges << " merges, filled " << (s.holesFilledDelaunay + s.holesFilledFront + s.holesFilledOverlap)
+                 << " of " << s.holesFound << " holes (" << s.holesFilledDelaunay << " Delaunay, " << s.holesFilledFront << " front, " << s.holesFilledOverlap << " overlap), "
+                 << ms << " ms";
             stickySummary = line.str();
         }
         for (size_t w = 0; w < kConstellationCount; w++) {

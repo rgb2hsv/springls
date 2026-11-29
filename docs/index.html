@@ -1252,8 +1252,10 @@ reach and projects inside the edge (more than a tenth of its length from either 
 (a, v, c) and (v, b, c), and v moves halfway onto the edge. Two boundary edges x→u and w→x leaving one vertex within
 30° of each other have their far ends u and w <strong>merged</strong> at their midpoint (when they are within half the
 shorter edge), so the pair becomes one shared edge and the seam zips shut edge by edge. Each split and merge is checked
-before it is applied: no edge with more than two triangles or two running the same way, no pinched vertex, no triangle
-turned over or degenerate, no fold past <code>foldDegrees</code>. Operations are applied nearest first in sweeps, each
+before it is applied: no edge with more than two triangles or two running the same way, no triangle turned over or
+degenerate, no fold past <code>foldDegrees</code>, and no merge may pinch a vertex. A split always pinches v until its
+seam zips shut, so splits are not refused for it; at the end, a vertex still in more than one fan of triangles gets one
+copy per fan, in the same place, which moves nothing and changes no edge or region. Operations are applied nearest first in sweeps, each
 touching a vertex at most once, until a sweep changes nothing. Regions, open edges and watertightness are then
 recomputed from the mesh, so zipped seams join their regions; the welds alone stay in <code>edgePartner</code> and in the
 stitched fraction.</p>
@@ -1706,8 +1708,9 @@ stitching alone, with 16 threads on this machine.</p>
 <p>Welding stitches 64–65% of the springl edges into 370–440 regions (Table 13). Snapping moves vertexes but no edge,
 so the open edges and regions stay, while the visible holes fall by more than half. Zippering joins the seams that
 snapping lined up: open edges fall by about two thirds, the regions to under thirty, and the holes by about another
-two thirds, to 0.24% and 0.55% of the surface. Every zipped mesh checked was a manifold, with no edge used twice the
-same way and none with more than two triangles. Zippering is the costly stage: it roughly triples the stitching time,
+two thirds, to 0.24% and 0.55% of the surface. The zipped meshes are manifold: no edge is used twice the same way
+or by more than two triangles, and no vertex is pinched, once the 339 (t = 0.75) and 563 (t = 1.5) vertexes that splits
+leave pinched in a repeat run are given one copy per fan. Zippering is the costly stage: it roughly triples the stitching time,
 since its sweeps rebuild the edge and vertex maps each time.</p>
 
 <figure id="fig-sticky-stages">

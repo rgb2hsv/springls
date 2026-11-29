@@ -35,8 +35,18 @@
 //     vertex of another springl facing it lies on it (inside the edge, within the reach), and the far ends of two
 //     boundary edges leaving one vertex alongside each other are merged, so seams that line up become shared edges
 //     and T-junctions close for real. Each split and merge is checked first (no edge with three triangles or two
-//     running the same way, no pinched vertex, no triangle turned over or degenerate, no fold past foldDegrees).
+//     running the same way, no triangle turned over or degenerate, no fold past foldDegrees; no merge pinches a
+//     vertex). A split pinches its vertex until the seam zips shut; after step 9, a vertex still in more than one fan
+//     of triangles gets one copy per fan, in the same place (unless avoidFoldsAndOverlaps is off).
 //     Regions, open edges and watertightness are then recomputed from the mesh; edgePartner keeps the welds only.
+//  9. Filling holes (StickyOptions::fillHoles), on the finished mesh: a closed loop of open edges that winds against
+//     the surface around it and that no other triangle covers (the iso-surface shows through it) is filled. Planar
+//     holes get a constrained Delaunay triangulation, with interior points relaxed toward a centroidal Voronoi layout
+//     when the hole is large, joined to the largest neighboring region; other holes are closed by dilating the
+//     neighboring regions with an advancing front, the largest region first. Every filler triangle must face the
+//     surface, be nondegenerate and add no edge the mesh has. Holes touching at a vertex are traced as separate loops; a
+//     hole covered by another region, a loop that still passes a vertex twice, or a hole neither fill could close is
+//     covered by an overlap patch: its own copies of the boundary pushed a little outward, sharing no vertex.
 //
 // Each springl edge stitches at most once, no weld gathers two vertexes of one springl and no
 // stitch collapses an edge, so every stitched mesh edge is shared by two springls.
@@ -90,6 +100,9 @@ struct StickyOptions {
     // Step 8: zipper the seams that line up into shared edges (splitting an edge where another springl's vertex lies
     // on it, merging the far ends of edges running alongside each other), then recompute regions from the mesh.
     bool zipperOpenEdges = true;
+    // Step 9: fill the holes through which the iso-surface shows (Delaunay where planar, else by dilating the
+    // neighboring regions, larger first), then recompute regions from the mesh.
+    bool fillHoles = true;
     bool snapFirst = false;
     float snapFirstCornerFraction = 0.2f;  // wider gathers more corners but distorts the springls, which then fold
     bool snapFirstToEdges = false;         // vertex to edge moved most corners and cost welds in every setting tried
@@ -130,6 +143,14 @@ struct StickySpringls {
     double snapFirstMs = 0.0;      // snapFirst: the whole time, snapping and welding
     size_t zipperSplits = 0;       // step 8: edges split at a vertex lying on them
     size_t zipperMerges = 0;       // step 8: vertex pairs merged to zip two edges into one
+    size_t holesFound = 0;           // step 9: closed loops of open edges
+    size_t holesFilledDelaunay = 0;  // step 9: planar holes filled by a Delaunay triangulation
+    size_t holesFilledFront = 0;     // step 9: holes filled by dilating their neighboring regions
+    size_t holesFilledOverlap = 0;   // step 9: holes covered by an overlap patch (covered, unclean, or no sound fill)
+    size_t holesUnclean = 0;         // step 9: holes whose loop passes a vertex twice
+    size_t holesLeftOpen = 0;        // step 9: loops left open (an outline, covered by another region, or no sound fill)
+    size_t holeTriangles = 0;        // step 9: triangles added
+    size_t pinchesSeparated = 0;     // vertexes left in more than one fan of triangles, given one copy per fan
     bool reusedGrid = false;       // correspondences found through the caller's springl index
     double correspondenceMs = 0.0; // time to index the springls (unless reused) and find the correspondences
     size_t closedRegions() const

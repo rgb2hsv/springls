@@ -5,10 +5,12 @@
 #include <spatial/SpringlHashGrid3D.hpp>
 #include <springl/StickySpringls3D.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
 #include <utility>
+#include <vector>
 
 using namespace springls;
 
@@ -107,10 +109,13 @@ TEST(StickySpringlsBeyondToleranceStayApart)
 
 TEST(StickySpringlsSkipsMisorientedNeighbors)
 {
-    // A springl wound the wrong way meets its neighbors along parallel, not opposite, edges.
+    // A springl wound the wrong way meets its neighbors along parallel, not opposite, edges. The hole it leaves in the
+    // welded cube is covered by that springl, so it gets an overlap patch: four open edges around the hole, four on
+    // the springl, four on the patch.
     const StickySpringls s = StitchSpringls(CubeSpringls(0.9f, 5));
     CHECK(s.stitchedPairs == 44);
-    CHECK(s.openEdges.size() == 8);
+    CHECK(s.holesFound == 1 && s.holesFilledOverlap == 1);
+    CHECK(s.openEdges.size() == 12);
     for (int k = 0; k < 4; k++) CHECK(s.edgePartner[5 * 4 + k] == -1);  // springl 5's edges
     CHECK(s.closedRegions() == 0);
 }
@@ -325,6 +330,160 @@ TEST(StickySpringlsZipperClosesTJunctions)
         const auto &tri = s.triangles[t];
         const Vec3 n = (s.vertexes[tri[1]] - s.vertexes[tri[0]]).cross(s.vertexes[tri[2]] - s.vertexes[tri[0]]);
         CHECK(n.z() > 0.0f);
+    }
+}
+
+// A grid of unit quads on z = 0 (normal +z), nx by ny, without the quads for which skip(i, j) holds.
+template <class Skip>
+Manifold3D QuadGrid(int nx, int ny, float shrink, Skip skip)
+{
+    Manifold3D m;
+    m.elementType = ElementType::Quad;
+    for (int j = 0; j < ny; j++) {
+        for (int i = 0; i < nx; i++) {
+            if (skip(i, j)) continue;
+            const float x = static_cast<float>(i), y = static_cast<float>(j);
+            AddQuad(m, {Vec3(x, y, 0), Vec3(x + 1, y, 0), Vec3(x + 1, y + 1, 0), Vec3(x, y + 1, 0)}, shrink);
+        }
+    }
+    m.updateNormals();
+    return m;
+}
+
+TEST(StickySpringlsFillPlanarHoles)
+{
+    // One missing quad in a 4 x 4 grid: a planar hole of four edges, filled by a Delaunay triangulation, so only the
+    // grid's outer border (16 edges) stays open and the grid is one region.
+    const StickySpringls one = StitchSpringls(QuadGrid(4, 4, 0.95f, [](int i, int j) { return i == 1 && j == 2; }));
+    CHECK(one.holesFound == 1);
+    CHECK(one.holesFilledDelaunay == 1);
+    CHECK(one.openEdges.size() == 16);
+    CHECK(one.regionClosed.size() == 1);
+    // A missing 2 x 2 block in a 6 x 6 grid: large enough for interior points (relaxed toward a centroidal layout).
+    const StickySpringls block = StitchSpringls(QuadGrid(6, 6, 0.95f, [](int i, int j) { return i >= 2 && i <= 3 && j >= 2 && j <= 3; }));
+    CHECK(block.holesFilledDelaunay == 1);
+    CHECK(block.openEdges.size() == 24);
+    CHECK(block.holeTriangles > 6);  // more than the 6 of the boundary polygon alone: interior points
+    for (const auto &t : block.triangles) {
+        const Vec3 n = (block.vertexes[t[1]] - block.vertexes[t[0]]).cross(block.vertexes[t[2]] - block.vertexes[t[0]]);
+        CHECK(n.z() > 0.0f);
+    }
+    // Off, the holes stay.
+    StickyOptions off;
+    off.fillHoles = false;
+    CHECK(StitchSpringls(QuadGrid(4, 4, 0.95f, [](int i, int j) { return i == 1 && j == 2; }), off).openEdges.size() == 20);
+}
+
+TEST(StickySpringlsFillCurvedHoleByDilation)
+{
+    // The cube without the three quads around the corner (2, 2, 2): a six-edge zig-zag hole far from planar, closed
+    // by dilating the surrounding region with an advancing front, so the cube is watertight again.
+    Manifold3D cube = CubeSpringls(0.9f);
+    Manifold3D m;
+    m.elementType = ElementType::Quad;
+    for (size_t n = 0; n < cube.springlCount(); n++) {
+        bool atCorner = false;
+        for (int k = 0; k < 4; k++) atCorner = atCorner || (cube.springl(n)[k] - Vec3(2, 2, 2)).norm() < 0.2f;
+        if (atCorner) continue;
+        AddQuad(m, {cube.springl(n)[0], cube.springl(n)[1], cube.springl(n)[2], cube.springl(n)[3]}, 1.0f);
+        m.springlParticles.back() = cube.springlParticles[n];
+    }
+    m.updateNormals();
+    CHECK(m.springlCount() == 21);
+    const StickySpringls s = StitchSpringls(m);
+    CHECK(s.holesFound == 1);
+    CHECK(s.holesFilledFront == 1);
+    CHECK(s.openEdges.empty());
+    CHECK(Watertight(s));
+    CHECK(s.regionClosed.size() == 1 && s.regionClosed[0]);
+}
+
+// Vertexes whose triangles form more than one fan (triangles joined through a shared edge at the vertex).
+size_t PinchedVertexes(const StickySpringls &s)
+{
+    std::vector<std::vector<size_t>> around(s.vertexes.size());
+    for (size_t t = 0; t < s.triangles.size(); t++) {
+        for (uint32_t v : s.triangles[t]) around[v].push_back(t);
+    }
+    size_t pinched = 0;
+    for (uint32_t v = 0; v < around.size(); v++) {
+        if (around[v].empty()) continue;
+        std::vector<size_t> reached = {around[v][0]};
+        for (size_t i = 0; i < reached.size(); i++) {
+            for (size_t t : around[v]) {
+                if (std::find(reached.begin(), reached.end(), t) != reached.end()) continue;
+                bool shares = false;
+                for (uint32_t a : s.triangles[reached[i]]) {
+                    for (uint32_t b : s.triangles[t]) shares = shares || (a == b && a != v);
+                }
+                if (shares) reached.push_back(t);
+            }
+        }
+        pinched += reached.size() < around[v].size() ? 1 : 0;
+    }
+    return pinched;
+}
+
+TEST(StickySpringlsZipperLeavesNoPinch)
+{
+    // Quad B points a corner at the middle of quad A's right edge, its edges turning away: A's edge is split there but
+    // nothing zips, so A and B would share only that vertex. Each gets its own copy, in the same place.
+    Manifold3D m;
+    AddQuad(m, {Vec3(0, 0, 0), Vec3(6, 0, 0), Vec3(6, 6, 0), Vec3(0, 6, 0)}, 1.0f);
+    AddQuad(m, {Vec3(6.1f, 3, 0), Vec3(8, 1.5f, 0), Vec3(9.5f, 3, 0), Vec3(8, 4.5f, 0)}, 1.0f);
+    m.updateNormals();
+    StickyOptions options;
+    options.snapOpenEdges = false;
+    const StickySpringls s = StitchSpringls(m, options);
+    CHECK(s.stitchedPairs == 0);
+    CHECK(s.zipperSplits == 1);
+    CHECK(PinchedVertexes(s) == 0);
+    CHECK(s.vertexes.size() == 9);  // four corners each, and A's copy of B's
+    CHECK(s.regionClosed.size() == 2);
+    // Every springl corner still maps to a vertex of its own springl's triangles.
+    for (uint32_t corner = 0; corner < 8; corner++) {
+        bool own = false;
+        for (size_t t = 0; t < s.triangles.size(); t++) {
+            const auto &tri = s.triangles[t];
+            own = own || (s.triangleSpringl[t] == corner / 4 && std::find(tri.begin(), tri.end(), s.cornerVertex[corner]) != tri.end());
+        }
+        CHECK(own);
+    }
+}
+
+TEST(StickySpringlsUncleanHoleWhereverTracingStarts)
+{
+    // A ring of eight 6 x 6 quads around a hole, and in it a triangle springl hanging from the hole's lower edge by one
+    // corner (a zipper split joins them there): the hole's loop passes that vertex twice. With the triangle first, its
+    // corner is the lowest vertex, where tracing starts; with it last, tracing starts elsewhere. Both are one unclean
+    // hole, covered by an overlap patch, and leave no pinch.
+    for (const bool islandFirst : {true, false}) {
+        Manifold3D m;
+        const auto island = [&]() {
+            const std::array<Vec3, 3> c = {Vec3(9, 6.1f, 0), Vec3(10, 8, 0), Vec3(8, 8, 0)};
+            m.springlParticles.push_back((c[0] + c[1] + c[2]) / 3.0f);
+            m.appendSpringlVertexes(c);
+        };
+        if (islandFirst) island();
+        for (int j = 0; j < 3; j++) {
+            for (int i = 0; i < 3; i++) {
+                if (i == 1 && j == 1) continue;
+                const float x = 6.0f * static_cast<float>(i), y = 6.0f * static_cast<float>(j);
+                AddQuad(m, {Vec3(x, y, 0), Vec3(x + 6, y, 0), Vec3(x + 6, y + 6, 0), Vec3(x, y + 6, 0)}, 1.0f);
+            }
+        }
+        if (!islandFirst) island();
+        m.updateNormals();
+        StickyOptions options;
+        options.snapOpenEdges = false;
+        const StickySpringls s = StitchSpringls(m, options);
+        CHECK(s.stitchedPairs == 8);
+        CHECK(s.zipperSplits == 1);
+        CHECK(s.holesFound == 1);
+        CHECK(s.holesUnclean == 1);
+        CHECK(s.holesFilledOverlap == 1);
+        CHECK(s.holesFilledDelaunay + s.holesFilledFront == 0);
+        CHECK(PinchedVertexes(s) == 0);
     }
 }
 

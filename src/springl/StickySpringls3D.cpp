@@ -336,14 +336,68 @@ void SnapSpringlsFirst(Manifold3D &m, const StickyOptions &options, StickySpring
     }
 }
 
+// Regions, open edges and watertightness from the mesh: springls joined through shared edges (a triangle's edge
+// used the other way by another triangle); open edges are the edges of one triangle, and a region is watertight when
+// none of its triangles has one.
+void RegionsFromMesh(StickySpringls &out, size_t N)
+{
+    const auto &T = out.triangles;
+    const auto &TS = out.triangleSpringl;
+    const auto key = [](uint32_t a, uint32_t b) { return (static_cast<uint64_t>(a) << 32) | b; };
+    std::vector<uint32_t> region(N);
+    for (size_t n = 0; n < N; n++) region[n] = static_cast<uint32_t>(n);
+    const auto root = [&](uint32_t n) {
+        while (region[n] != n) n = region[n] = region[region[n]];
+        return n;
+    };
+    std::unordered_map<uint64_t, uint32_t> directed;
+    for (uint32_t t = 0; t < T.size(); t++) {
+        for (int k = 0; k < 3; k++) directed.emplace(key(T[t][k], T[t][(k + 1) % 3]), t);
+    }
+    std::vector<std::pair<uint32_t, uint32_t>> open;
+    for (const auto &[k, t] : directed) {
+        const uint32_t a = static_cast<uint32_t>(k >> 32), b = static_cast<uint32_t>(k & 0xffffffffu);
+        const auto it = directed.find(key(b, a));
+        if (it == directed.end()) {
+            open.emplace_back(a, b);
+        } else {
+            const uint32_t r = root(TS[t]), q = root(TS[it->second]);
+            if (r != q) region[std::max(r, q)] = std::min(r, q);
+        }
+    }
+    std::sort(open.begin(), open.end());
+    std::vector<int> regionIndex(N, -1);
+    out.regionClosed.clear();
+    std::vector<uint8_t> hasTriangles(N, 0);
+    for (uint32_t n : TS) hasTriangles[n] = 1;
+    for (size_t n = 0; n < N; n++) {
+        if (!hasTriangles[n]) {
+            out.springlRegion[n] = -1;
+            continue;
+        }
+        const uint32_t r = root(static_cast<uint32_t>(n));
+        if (regionIndex[r] < 0) {
+            regionIndex[r] = static_cast<int>(out.regionClosed.size());
+            out.regionClosed.push_back(true);
+        }
+        out.springlRegion[n] = regionIndex[r];
+    }
+    out.openEdges.clear();
+    for (const auto &[a, b] : open) {
+        out.openEdges.push_back({a, b});
+        out.regionClosed[out.springlRegion[TS[directed.at(key(a, b))]]] = false;
+    }
+}
+
 // Step 8, zippering (StickyOptions::zipperOpenEdges): turns seams that line up into shared edges, on the finished
 // mesh, in sweeps until nothing changes. A boundary edge (one triangle) a->b is split at a boundary vertex v of another
 // springl that runs against it, faces the same way, lies within the reach and projects inside the edge: triangle
 // (a, b, c) becomes (a, v, c) and (v, b, c), with v moved halfway onto the edge. Two boundary edges x->u and w->x
 // leaving one vertex alongside each other have their far ends merged (at their midpoint), so they become one shared
 // edge. Every split and merge is checked first: no edge with more than two triangles or two running the same way, no
-// pinched vertex, no triangle turned against its springl or degenerate, no fold past foldDegrees. Regions, open edges
-// and watertightness are then recomputed from the mesh.
+// triangle turned against its springl or degenerate, no fold past foldDegrees, and for a merge no pinched vertex. A
+// split pinches v until its seam zips shut, so splits cannot be refused for that: SeparatePinches undoes what is left.
+// Regions, open edges and watertightness are then recomputed from the mesh.
 void ZipperOpenEdges(StickySpringls &out, const std::vector<Vec3> &facing, const std::vector<int> &groupOf, float tolerance, float foldCos)
 {
     Points3 &X = out.vertexes;
@@ -639,51 +693,700 @@ void ZipperOpenEdges(StickySpringls &out, const std::vector<Vec3> &facing, const
         if (cv != kNone) cv = index[cv];
     }
 
-    // Regions from the mesh: springls joined through shared edges; open edges are the boundary edges.
-    const size_t N = facing.size();
-    std::vector<uint32_t> region(N);
-    for (size_t n = 0; n < N; n++) region[n] = static_cast<uint32_t>(n);
-    const auto root = [&](uint32_t n) {
-        while (region[n] != n) n = region[n] = region[region[n]];
-        return n;
-    };
-    std::unordered_map<uint64_t, uint32_t> directed;
-    for (uint32_t t = 0; t < T.size(); t++) {
-        for (int k = 0; k < 3; k++) directed.emplace(key(T[t][k], T[t][(k + 1) % 3]), t);
+    RegionsFromMesh(out, facing.size());
+}
+
+// ---- Step 9 helpers: planar triangulation (2D, double precision) ----
+using P2 = Eigen::Vector2d;
+
+double Orient2(const P2 &a, const P2 &b, const P2 &c) { return (b - a).x() * (c - a).y() - (b - a).y() * (c - a).x(); }
+
+// Whether d lies inside the circumcircle of the counterclockwise triangle (a, b, c).
+bool InCircle(const P2 &a, const P2 &b, const P2 &c, const P2 &d)
+{
+    const double adx = a.x() - d.x(), ady = a.y() - d.y(), bdx = b.x() - d.x(), bdy = b.y() - d.y(), cdx = c.x() - d.x(), cdy = c.y() - d.y();
+    const double det = (adx * adx + ady * ady) * (bdx * cdy - cdx * bdy) - (bdx * bdx + bdy * bdy) * (adx * cdy - cdx * ady) +
+                       (cdx * cdx + cdy * cdy) * (adx * bdy - bdx * ady);
+    return det > 1E-12;
+}
+
+double SegmentDistance2(const P2 &p, const P2 &a, const P2 &b)
+{
+    const P2 ab = b - a;
+    const double t = std::clamp((p - a).dot(ab) / std::max(ab.squaredNorm(), 1E-300), 0.0, 1.0);
+    return (a + t * ab - p).norm();
+}
+
+// Whether points[0..n-1] form a simple counterclockwise polygon (positive area, no two non-adjacent edges crossing).
+bool SimplePolygon(const std::vector<P2> &points, size_t n)
+{
+    double area = 0.0;
+    for (size_t k = 0; k < n; k++) area += 0.5 * (points[k].x() * points[(k + 1) % n].y() - points[(k + 1) % n].x() * points[k].y());
+    if (area <= 0.0) return false;
+    for (size_t i = 0; i < n; i++) {
+        for (size_t j = i + 2; j < n; j++) {
+            if (i == 0 && j == n - 1) continue;
+            const P2 &a = points[i], &b = points[(i + 1) % n], &c = points[j], &d = points[(j + 1) % n];
+            if (Orient2(a, b, c) * Orient2(a, b, d) < 0.0 && Orient2(c, d, a) * Orient2(c, d, b) < 0.0) return false;
+            if ((a - c).squaredNorm() == 0.0 || (b - d).squaredNorm() == 0.0) return false;  // a vertex passed twice
+        }
     }
-    std::vector<std::pair<uint32_t, uint32_t>> open;
+    return true;
+}
+
+bool InsidePolygon(const std::vector<P2> &P, size_t n, const P2 &p)
+{
+    bool inside = false;
+    for (size_t i = 0, j = n - 1; i < n; j = i++) {
+        if ((P[i].y() > p.y()) != (P[j].y() > p.y()) && p.x() < (P[j].x() - P[i].x()) * (p.y() - P[i].y()) / (P[j].y() - P[i].y()) + P[i].x()) inside = !inside;
+    }
+    return inside;
+}
+
+// Triangulates the simple counterclockwise polygon points[0..n-1] together with interior points points[n..]: ear
+// clipping, then each interior point splits the triangle that holds it, then Lawson flips make every edge that is not
+// a polygon edge Delaunay. With lloyd > 0 the interior points then move toward the centroids of their cells (the
+// area-weighted centroid of their triangles, a centroidal Voronoi step), staying at least minGap from the boundary,
+// and the flips run again, lloyd times. Interior points that land on an edge are dropped (used[i] = 0). Returns
+// counterclockwise triangles, or false when no ear is found (the polygon is not simple).
+bool TriangulatePolygon(std::vector<P2> &points, size_t n, int lloyd, double minGap, std::vector<std::array<uint32_t, 3>> &tris, std::vector<uint8_t> &used)
+{
+    tris.clear();
+    used.assign(points.size(), 0);
+    std::vector<uint32_t> ring(n);
+    for (uint32_t i = 0; i < n; i++) ring[i] = i;
+    while (ring.size() > 3) {
+        bool cut = false;
+        for (size_t i = 0; i < ring.size() && !cut; i++) {
+            const uint32_t a = ring[(i + ring.size() - 1) % ring.size()], b = ring[i], c = ring[(i + 1) % ring.size()];
+            if (Orient2(points[a], points[b], points[c]) <= 1E-14) continue;
+            bool empty = true;
+            for (uint32_t q : ring) {
+                if (q == a || q == b || q == c) continue;
+                if (Orient2(points[a], points[b], points[q]) >= 0.0 && Orient2(points[b], points[c], points[q]) >= 0.0 && Orient2(points[c], points[a], points[q]) >= 0.0) empty = false;
+            }
+            if (!empty) continue;
+            tris.push_back({a, b, c});
+            ring.erase(ring.begin() + static_cast<std::ptrdiff_t>(i));
+            cut = true;
+        }
+        if (!cut) return false;
+    }
+    if (Orient2(points[ring[0]], points[ring[1]], points[ring[2]]) <= 1E-14) return false;
+    tris.push_back({ring[0], ring[1], ring[2]});
+    for (uint32_t i = 0; i < n; i++) used[i] = 1;
+    // Interior points: one inside a triangle splits it in three; one on an edge between two triangles splits both in
+    // two (a point on the polygon's boundary is dropped).
+    for (uint32_t i = static_cast<uint32_t>(n); i < points.size(); i++) {
+        for (size_t t = 0; t < tris.size(); t++) {
+            const auto tri = tris[t];
+            const double o[3] = {Orient2(points[tri[0]], points[tri[1]], points[i]), Orient2(points[tri[1]], points[tri[2]], points[i]),
+                                 Orient2(points[tri[2]], points[tri[0]], points[i])};
+            const double scale = std::max(1E-300, std::abs(Orient2(points[tri[0]], points[tri[1]], points[tri[2]])));
+            const double eps = 1E-9 * scale;
+            if (o[0] < -eps || o[1] < -eps || o[2] < -eps) continue;
+            int onEdge = -1;
+            for (int k = 0; k < 3; k++) {
+                if (std::abs(o[k]) <= eps) onEdge = k;
+            }
+            if (onEdge < 0) {
+                tris[t] = {tri[0], tri[1], i};
+                tris.push_back({tri[1], tri[2], i});
+                tris.push_back({tri[2], tri[0], i});
+                used[i] = 1;
+                break;
+            }
+            const uint32_t a = tri[onEdge], b = tri[(onEdge + 1) % 3], c = tri[(onEdge + 2) % 3];
+            for (size_t t2 = 0; t2 < tris.size(); t2++) {
+                for (int k = 0; k < 3 && !used[i]; k++) {
+                    if (tris[t2][k] != b || tris[t2][(k + 1) % 3] != a) continue;
+                    const uint32_t d = tris[t2][(k + 2) % 3];
+                    tris[t] = {a, i, c};
+                    tris.push_back({i, b, c});
+                    tris[t2] = {b, i, d};
+                    tris.push_back({i, a, d});
+                    used[i] = 1;
+                }
+                if (used[i]) break;
+            }
+            break;
+        }
+    }
+    const auto boundaryEdge = [&](uint32_t a, uint32_t b) { return a < n && b < n && ((a + 1) % n == b || (b + 1) % n == a); };
+    const auto flipAll = [&]() {
+        for (int pass = 0; pass < 200; pass++) {
+            std::map<std::pair<uint32_t, uint32_t>, std::vector<std::pair<uint32_t, int>>> edges;
+            for (uint32_t t = 0; t < tris.size(); t++) {
+                for (int k = 0; k < 3; k++) {
+                    const uint32_t a = tris[t][k], b = tris[t][(k + 1) % 3];
+                    edges[{std::min(a, b), std::max(a, b)}].push_back({t, k});
+                }
+            }
+            std::vector<uint8_t> touched(tris.size(), 0);
+            bool changed = false;
+            for (const auto &[edge, list] : edges) {
+                if (list.size() != 2 || boundaryEdge(edge.first, edge.second)) continue;
+                const auto [t1, k1] = list[0];
+                const auto [t2, k2] = list[1];
+                if (touched[t1] || touched[t2]) continue;
+                const uint32_t x = tris[t1][k1], y = tris[t1][(k1 + 1) % 3], c = tris[t1][(k1 + 2) % 3], d = tris[t2][(k2 + 2) % 3];
+                if (!InCircle(points[x], points[y], points[c], points[d])) continue;
+                if (Orient2(points[x], points[d], points[c]) <= 1E-14 || Orient2(points[d], points[y], points[c]) <= 1E-14) continue;
+                tris[t1] = {x, d, c};
+                tris[t2] = {d, y, c};
+                touched[t1] = touched[t2] = 1;
+                changed = true;
+            }
+            if (!changed) break;
+        }
+    };
+    flipAll();
+    for (int it = 0; it < lloyd; it++) {
+        std::vector<P2> sum(points.size(), P2::Zero());
+        std::vector<double> area(points.size(), 0.0);
+        for (const auto &t : tris) {
+            const double A = 0.5 * Orient2(points[t[0]], points[t[1]], points[t[2]]);
+            const P2 centroid = (points[t[0]] + points[t[1]] + points[t[2]]) / 3.0;
+            for (uint32_t v : t) {
+                sum[v] += A * centroid;
+                area[v] += A;
+            }
+        }
+        for (uint32_t i = static_cast<uint32_t>(n); i < points.size(); i++) {
+            if (!used[i] || area[i] <= 0.0) continue;
+            const P2 q = sum[i] / area[i];
+            double gap = std::numeric_limits<double>::infinity();
+            for (size_t j = 0; j < n; j++) gap = std::min(gap, SegmentDistance2(q, points[j], points[(j + 1) % n]));
+            if (InsidePolygon(points, n, q) && gap >= minGap) points[i] = q;
+        }
+        // Moving points can invert a triangle: keep the last valid layout.
+        bool valid = true;
+        for (const auto &t : tris) valid = valid && Orient2(points[t[0]], points[t[1]], points[t[2]]) > 1E-14;
+        if (!valid) return false;
+        flipAll();
+    }
+    return true;
+}
+
+// Whether the segment [s0, s1] crosses triangle (a, b, c) (Moller-Trumbore).
+bool SegmentHitsTriangle(const Vec3 &s0, const Vec3 &s1, const Vec3 &a, const Vec3 &b, const Vec3 &c)
+{
+    const Vec3 d = s1 - s0, e1 = b - a, e2 = c - a, p = d.cross(e2);
+    const float det = e1.dot(p);
+    if (std::abs(det) < 1E-12f) return false;
+    const float inv = 1.0f / det;
+    const Vec3 t = s0 - a;
+    const float u = t.dot(p) * inv;
+    if (u < 0.0f || u > 1.0f) return false;
+    const Vec3 q = t.cross(e1);
+    const float v = d.dot(q) * inv;
+    if (v < 0.0f || u + v > 1.0f) return false;
+    const float w = e2.dot(q) * inv;
+    return w >= 0.0f && w <= 1.0f;
+}
+
+// Step 9, filling holes (StickyOptions::fillHoles): closes the holes through which the iso-surface still shows, on
+// the finished mesh. A hole is a closed loop of boundary edges (each vertex with one boundary edge in and one out, at
+// most kMaxHoleEdges) that winds against the surface around it (a region's own outline winds with it) and that
+// nothing covers: a short segment through its middle, along the surface normal, crosses no other triangle (an
+// overlapping region would hide the iso-surface there). Its neighboring regions are those of the triangles along it.
+//  - Planar holes (the boundary within kPlanarFraction of the hole's size from its best plane, projecting to a
+//    simple polygon) are triangulated in that plane: a constrained Delaunay triangulation, with interior points on a
+//    hexagonal grid at the boundary's mean edge length relaxed toward a centroidal Voronoi layout when the hole is
+//    larger than a couple of triangles. The fill joins the largest neighboring region.
+//  - Other holes are closed by dilating the neighboring regions with an advancing front: the front vertex of the
+//    largest region with the smallest angle goes first; under kCloseDegrees one triangle closes it, otherwise a new
+//    vertex on its bisector at the local edge length adds two. Each triangle joins the region it grew from.
+// Every filler triangle must face the surface around the hole, be nondegenerate and add no edge the mesh already has.
+// At a vertex with several boundary edges the loops take the sharpest right turns, wherever tracing starts, so holes
+// that touch there stay separate. A hole covered by another region, a loop that still passes a vertex twice, and a hole
+// neither fill could close get an overlap patch instead: its own copies of the boundary pushed a little outward and
+// triangulated, overlapping the neighbors without sharing a vertex. Regions are then recomputed from the mesh.
+void FillHoles(StickySpringls &out, size_t N, float tolerance)
+{
+    constexpr size_t kMaxHoleEdges = 64;
+    constexpr float kPlanarFraction = 0.1f;
+    constexpr float kCloseDegrees = 80.0f;  // a front corner sharper than this is closed with one triangle
+    constexpr float kWideDegrees = 135.0f;  // ... and one up to this when its neighbors are within kCloseSpan edges
+    constexpr float kCloseSpan = 1.5f;
+    constexpr float kOverlapFraction = 0.25f;  // how far an overlap patch reaches past the hole, in mean edges
+    auto &X = out.vertexes;
+    auto &T = out.triangles;
+    auto &TS = out.triangleSpringl;
+    const auto key = [](uint32_t a, uint32_t b) { return (static_cast<uint64_t>(a) << 32) | b; };
+    std::unordered_map<uint64_t, uint32_t> directed;
+    directed.reserve(3 * T.size());
+    for (uint32_t t = 0; t < T.size(); t++) {
+        for (int k = 0; k < 3; k++) directed[key(T[t][k], T[t][(k + 1) % 3])] = t;
+    }
+    const auto hasEdge = [&](uint32_t a, uint32_t b) { return directed.count(key(a, b)) || directed.count(key(b, a)); };
+    const auto normalOf = [&](uint32_t t) { return Vec3((X[T[t][1]] - X[T[t][0]]).cross(X[T[t][2]] - X[T[t][0]])); };
+    // Boundary edges, one out and one in per vertex.
+    const uint32_t V = static_cast<uint32_t>(X.size());
+    std::vector<std::vector<uint32_t>> outs(V);  // boundary edges out of each vertex
     for (const auto &[k, t] : directed) {
         const uint32_t a = static_cast<uint32_t>(k >> 32), b = static_cast<uint32_t>(k & 0xffffffffu);
-        const auto it = directed.find(key(b, a));
-        if (it == directed.end()) {
-            open.emplace_back(a, b);
-        } else {
-            const uint32_t r = root(TS[t]), q = root(TS[it->second]);
-            if (r != q) region[std::max(r, q)] = std::min(r, q);
-        }
+        if (!directed.count(key(b, a))) outs[a].push_back(b);
     }
-    std::sort(open.begin(), open.end());
-    std::vector<int> regionIndex(N, -1);
-    out.regionClosed.clear();
-    std::vector<uint8_t> hasTriangles(N, 0);
-    for (uint32_t n : TS) hasTriangles[n] = 1;
-    for (size_t n = 0; n < N; n++) {
-        if (!hasTriangles[n]) {
-            out.springlRegion[n] = -1;
+    for (auto &list : outs) std::sort(list.begin(), list.end());
+    // Region sizes in triangles; vertex normals (area-weighted).
+    std::vector<size_t> regionSize(out.regionClosed.size(), 0);
+    for (uint32_t n : TS) {
+        if (out.springlRegion[n] >= 0) regionSize[out.springlRegion[n]]++;
+    }
+    std::vector<Vec3> vertexNormal(V, Vec3::Zero());
+    double edgeSum = 0.0;
+    for (uint32_t t = 0; t < T.size(); t++) {
+        const Vec3 n = normalOf(t);
+        for (uint32_t v : T[t]) vertexNormal[v] += n;
+        edgeSum += distance(X[T[t][0]], X[T[t][1]]);
+    }
+    // Triangles binned for the coverage test.
+    const float cell = std::max({tolerance, static_cast<float>(edgeSum / std::max<size_t>(1, T.size())), 1E-3f});
+    const auto cellOf = [&](const Vec3 &p) { return Vec3i(static_cast<int>(std::floor(p.x() / cell)), static_cast<int>(std::floor(p.y() / cell)), static_cast<int>(std::floor(p.z() / cell))); };
+    const auto cellKey = [](const Vec3i &c) { return (static_cast<int64_t>(c.x() + 1048576) << 42) ^ (static_cast<int64_t>(c.y() + 1048576) << 21) ^ static_cast<int64_t>(c.z() + 1048576); };
+    std::unordered_map<int64_t, std::vector<uint32_t>> bins;
+    for (uint32_t t = 0; t < T.size(); t++) {
+        const Vec3i lo = cellOf(X[T[t][0]].cwiseMin(X[T[t][1]]).cwiseMin(X[T[t][2]])), hi = cellOf(X[T[t][0]].cwiseMax(X[T[t][1]]).cwiseMax(X[T[t][2]]));
+        for (int z = lo.z(); z <= hi.z(); z++)
+            for (int y = lo.y(); y <= hi.y(); y++)
+                for (int x = lo.x(); x <= hi.x(); x++) bins[cellKey(Vec3i(x, y, z))].push_back(t);
+    }
+    const uint32_t trianglesBefore = static_cast<uint32_t>(T.size());
+
+    // The boundary's loops. At each vertex every boundary edge in is paired with one out, sharpest turn to the right
+    // first (into the hole: the mesh lies to the left), and the loops are the cycles of that pairing, so they do not
+    // depend on where tracing starts. Holes that touch at a vertex come out as separate loops; a loop that passes a
+    // vertex twice (around a piece of mesh joined to the hole's rim there) is unclean.
+    std::vector<std::vector<uint32_t>> ins(V);  // boundary edges into each vertex
+    for (uint32_t a = 0; a < V; a++) {
+        for (uint32_t b : outs[a]) ins[b].push_back(a);
+    }
+    std::unordered_map<uint64_t, uint32_t> following;  // boundary edge (u, v) -> w: the loop goes on along (v, w)
+    for (uint32_t v = 0; v < V; v++) {
+        if (outs[v].size() == 1 && ins[v].size() == 1) {
+            following[key(ins[v][0], v)] = outs[v][0];
             continue;
         }
-        const uint32_t r = root(static_cast<uint32_t>(n));
-        if (regionIndex[r] < 0) {
-            regionIndex[r] = static_cast<int>(out.regionClosed.size());
-            out.regionClosed.push_back(true);
+        const Vec3 nv = normalizedOrZero(vertexNormal[v]);
+        std::vector<std::tuple<double, uint32_t, uint32_t>> turns;  // (turn to the left, from, to)
+        for (uint32_t u : ins[v]) {
+            const Vec3 din = X[v] - X[u] - nv * nv.dot(X[v] - X[u]);
+            for (uint32_t w : outs[v]) {
+                const Vec3 dout = X[w] - X[v] - nv * nv.dot(X[w] - X[v]);
+                turns.emplace_back(std::atan2(static_cast<double>(din.cross(dout).dot(nv)), static_cast<double>(din.dot(dout))), u, w);
+            }
         }
-        out.springlRegion[n] = regionIndex[r];
+        std::sort(turns.begin(), turns.end());
+        std::vector<uint32_t> taken;
+        for (const auto &[turn, u, w] : turns) {
+            if (following.count(key(u, v)) || std::find(taken.begin(), taken.end(), w) != taken.end()) continue;
+            following[key(u, v)] = w;
+            taken.push_back(w);
+        }
     }
-    out.openEdges.clear();
-    for (const auto &[a, b] : open) {
-        out.openEdges.push_back({a, b});
-        out.regionClosed[out.springlRegion[TS[directed.at(key(a, b))]]] = false;
+    std::unordered_map<uint64_t, uint8_t> usedEdge;
+    std::vector<std::pair<std::vector<uint32_t>, bool>> loops;
+    for (uint32_t a = 0; a < V; a++) {
+        for (uint32_t b : outs[a]) {
+            if (usedEdge.count(key(a, b))) continue;
+            std::vector<uint32_t> loop;
+            uint32_t u = a, v = b;
+            bool closed = true;
+            do {  // the whole cycle, however long, so none of its edges starts another loop
+                usedEdge[key(u, v)] = 1;
+                loop.push_back(u);
+                const auto it = following.find(key(u, v));
+                if (it == following.end() || (usedEdge.count(key(v, it->second)) && !(v == a && it->second == b))) {
+                    closed = false;
+                    break;
+                }
+                u = v;
+                v = it->second;
+            } while (u != a || v != b);
+            if (!closed || loop.size() < 3 || loop.size() > kMaxHoleEdges) continue;
+            std::vector<uint32_t> sorted = loop;
+            std::sort(sorted.begin(), sorted.end());
+            const bool unclean = std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end();
+            loops.emplace_back(std::move(loop), unclean);
+        }
     }
+
+    for (const auto &[loop, unclean] : loops) {
+        const size_t n = loop.size();
+        // The surface around it, its winding and its neighbors.
+        Vec3 around = Vec3::Zero(), area = Vec3::Zero(), center = Vec3::Zero();
+        std::vector<uint32_t> edgeTriangle(n);
+        for (size_t i = 0; i < n; i++) {
+            edgeTriangle[i] = directed.at(key(loop[i], loop[(i + 1) % n]));
+            around += normalOf(edgeTriangle[i]);
+            area += X[loop[i]].cross(X[loop[(i + 1) % n]]);
+            center += X[loop[i]];
+        }
+        center /= static_cast<float>(n);
+        const Vec3 N3 = normalizedOrZero(around);
+        if (N3.squaredNorm() == 0.0f || area.dot(N3) >= 0.0f) continue;  // winds with the surface: an outline, not a hole
+        out.holesFound++;
+        // Covered: a segment through the middle crosses another triangle.
+        bool covered = false;
+        {
+            const Vec3 s0 = center - tolerance * N3, s1 = center + tolerance * N3;
+            const Vec3i lo = cellOf(s0.cwiseMin(s1)), hi = cellOf(s0.cwiseMax(s1));
+            for (int z = lo.z(); z <= hi.z() && !covered; z++)
+                for (int y = lo.y(); y <= hi.y() && !covered; y++)
+                    for (int x = lo.x(); x <= hi.x() && !covered; x++) {
+                        const auto it = bins.find(cellKey(Vec3i(x, y, z)));
+                        if (it == bins.end()) continue;
+                        for (uint32_t t : it->second) {
+                            if (t >= trianglesBefore) continue;
+                            const auto &tri = T[t];
+                            if (std::find(loop.begin(), loop.end(), tri[0]) != loop.end() || std::find(loop.begin(), loop.end(), tri[1]) != loop.end() ||
+                                std::find(loop.begin(), loop.end(), tri[2]) != loop.end())
+                                continue;
+                            if (SegmentHitsTriangle(s0, s1, X[tri[0]], X[tri[1]], X[tri[2]])) {
+                                covered = true;
+                                break;
+                            }
+                        }
+                    }
+        }
+        // A covered hole or an unclean loop gets only the overlap patch below: a fill sharing its vertexes could not
+        // be sound there.
+        const bool topological = !covered && !unclean;
+        out.holesUnclean += unclean ? 1 : 0;
+        // Largest neighboring region, and a springl of it to own the fill.
+        const auto regionOf = [&](uint32_t t) { return out.springlRegion[TS[t]]; };
+        size_t best = 0;
+        for (size_t i = 1; i < n; i++) {
+            if (regionSize[regionOf(edgeTriangle[i])] > regionSize[regionOf(edgeTriangle[best])]) best = i;
+        }
+        double meanEdge = 0.0, diameter = 0.0;
+        for (size_t i = 0; i < n; i++) {
+            meanEdge += distance(X[loop[i]], X[loop[(i + 1) % n]]);
+            for (size_t j = i + 1; j < n; j++) diameter = std::max(diameter, static_cast<double>(distance(X[loop[i]], X[loop[j]])));
+        }
+        meanEdge /= static_cast<double>(n);
+        // A filler triangle is sound: nondegenerate, facing the surface around it, its edges new except along the loop.
+        std::unordered_map<uint64_t, uint8_t> added;  // directed edges of this fill
+        const auto loopEdge = [&](uint32_t a, uint32_t b) {
+            for (size_t i = 0; i < n; i++) {
+                if (loop[i] == b && loop[(i + 1) % n] == a) return true;
+            }
+            return false;
+        };
+        const auto sound = [&](const std::array<uint32_t, 3> &tri, const std::vector<Vec3> &at, const Vec3 &facingNormal) {
+            const Vec3 nrm = (at[tri[1]] - at[tri[0]]).cross(at[tri[2]] - at[tri[0]]);
+            if (nrm.squaredNorm() <= 1E-12f || nrm.dot(facingNormal) <= 0.0f) return false;
+            for (int k = 0; k < 3; k++) {
+                const uint32_t a = tri[k], b = tri[(k + 1) % 3];
+                if (added.count(key(a, b))) return false;
+                if (a < V && b < V && !loopEdge(a, b) && hasEdge(a, b)) return false;
+            }
+            return true;
+        };
+        std::vector<Vec3> at(X.begin(), X.end());  // positions, new vertexes appended
+        std::vector<std::array<uint32_t, 3>> fill;
+        std::vector<uint32_t> fillSpringl;
+        bool filled = false;
+
+        // Planar: constrained Delaunay in the best plane.
+        double offPlane = 0.0;
+        for (uint32_t v : loop) offPlane = std::max(offPlane, static_cast<double>(std::abs((X[v] - center).dot(N3))));
+        if (topological && offPlane <= kPlanarFraction * diameter) {
+            const Vec3 u = normalizedOrZero(Vec3(std::abs(N3.x()) < 0.9f ? Vec3::UnitX().cross(N3) : Vec3::UnitY().cross(N3)));
+            const Vec3 w = N3.cross(u);
+            std::vector<P2> points(n);
+            std::vector<uint32_t> poly(n);
+            for (size_t k = 0; k < n; k++) {
+                poly[k] = loop[(n - k) % n];  // counterclockwise about N3
+                const Vec3 d = X[poly[k]] - center;
+                points[k] = P2(d.dot(u), d.dot(w));
+            }
+            double polyArea = 0.0;
+            for (size_t k = 0; k < n; k++) polyArea += 0.5 * (points[k].x() * points[(k + 1) % n].y() - points[(k + 1) % n].x() * points[k].y());
+            if (SimplePolygon(points, n)) {
+                const double L = meanEdge;
+                if (polyArea > 2.0 * (std::sqrt(3.0) / 4.0) * L * L) {
+                    // Interior points on a hexagonal grid, at least half an edge from the boundary.
+                    P2 lo = points[0], hi = points[0];
+                    for (const P2 &q : points) {
+                        lo = lo.cwiseMin(q);
+                        hi = hi.cwiseMax(q);
+                    }
+                    const double dy = L * std::sqrt(3.0) / 2.0;
+                    int row = 0;
+                    for (double y = lo.y() + 0.5 * dy; y < hi.y(); y += dy, row++) {
+                        for (double x = lo.x() + ((row % 2) ? 0.5 * L : 0.0); x < hi.x(); x += L) {
+                            const P2 q(x, y);
+                            if (!InsidePolygon(points, n, q)) continue;
+                            double gap = std::numeric_limits<double>::infinity();
+                            for (size_t k = 0; k < n; k++) gap = std::min(gap, SegmentDistance2(q, points[k], points[(k + 1) % n]));
+                            if (gap >= 0.5 * L) points.push_back(q);
+                        }
+                    }
+                }
+                std::vector<std::array<uint32_t, 3>> tris;
+                std::vector<uint8_t> used;
+                const bool triOk = TriangulatePolygon(points, n, 4, 0.35 * L, tris, used);
+                if (triOk) {
+                    // Interior points lifted off the plane by the boundary's offsets, weighted by inverse squared distance.
+                    std::vector<uint32_t> vertexOf(points.size(), kNone);
+                    for (size_t k = 0; k < n; k++) vertexOf[k] = poly[k];
+                    for (size_t i = n; i < points.size(); i++) {
+                        if (!used[i]) continue;
+                        double wsum = 0.0, offset = 0.0;
+                        for (size_t k = 0; k < n; k++) {
+                            const double d2 = std::max((points[i] - points[k]).squaredNorm(), 1E-12);
+                            wsum += 1.0 / d2;
+                            offset += (X[poly[k]] - center).dot(N3) / d2;
+                        }
+                        vertexOf[i] = static_cast<uint32_t>(at.size());
+                        at.push_back(center + static_cast<float>(points[i].x()) * u + static_cast<float>(points[i].y()) * w + static_cast<float>(offset / wsum) * N3);
+                    }
+                    bool ok = true;
+                    for (const auto &t : tris) {
+                        const std::array<uint32_t, 3> tri = {vertexOf[t[0]], vertexOf[t[1]], vertexOf[t[2]]};
+                        if (!sound(tri, at, N3)) {
+                            ok = false;
+                            break;
+                        }
+                        fill.push_back(tri);
+                        fillSpringl.push_back(TS[edgeTriangle[best]]);
+                        for (int k = 0; k < 3; k++) added[key(tri[k], tri[(k + 1) % 3])] = 1;
+                    }
+                    if (ok) {
+                        filled = true;
+                        out.holesFilledDelaunay++;
+                    }
+                }
+            }
+        }
+
+        // Otherwise: dilate the neighboring regions with an advancing front, larger regions first.
+        if (!filled && topological) {
+            fill.clear();
+            fillSpringl.clear();
+            added.clear();
+            at.assign(X.begin(), X.end());
+            std::vector<uint32_t> front(loop.begin(), loop.end());  // boundary direction: front[i] -> front[i + 1]
+            std::vector<uint32_t> edgeSpringl(n);                   // springl owning each front edge
+            for (size_t i = 0; i < n; i++) edgeSpringl[i] = TS[edgeTriangle[i]];
+            std::vector<Vec3> nrm(V, Vec3::Zero());
+            const auto normalAt = [&](uint32_t v) -> Vec3 {
+                if (v < V) return normalizedOrZero(vertexNormal[v]);
+                return normalizedOrZero(nrm[v - V]);
+            };
+            const auto sizeOf = [&](uint32_t springl) { return out.springlRegion[springl] >= 0 ? regionSize[out.springlRegion[springl]] : size_t(0); };
+            bool ok = true;
+            for (size_t guard = 0; front.size() > 3 && ok; guard++) {
+                if (guard > 8 * n + 64) {
+                    ok = false;
+                    break;
+                }
+                const size_t F = front.size();
+                // The front vertex to grow from: of the largest region on its two edges, then the smallest angle.
+                size_t pick = 0;
+                size_t pickSize = 0;
+                double pickAngle = 1e9;
+                for (size_t i = 0; i < F; i++) {
+                    const uint32_t p = front[(i + F - 1) % F], c = front[i], q = front[(i + 1) % F];
+                    const Vec3 nc = normalAt(c);
+                    // The angle in the tangent plane at c, on the hole's side.
+                    const Vec3 e1 = at[p] - at[c] - nc * nc.dot(at[p] - at[c]), e2 = at[q] - at[c] - nc * nc.dot(at[q] - at[c]);
+                    double angle = std::atan2(static_cast<double>(e1.cross(e2).dot(nc)), static_cast<double>(e1.dot(e2)));
+                    if (angle < 0.0) angle += 2.0 * kPi;
+                    const size_t sz = std::max(sizeOf(edgeSpringl[(i + F - 1) % F]), sizeOf(edgeSpringl[i]));
+                    if (sz > pickSize || (sz == pickSize && angle < pickAngle)) {
+                        pick = i;
+                        pickSize = sz;
+                        pickAngle = angle;
+                    }
+                }
+                const size_t ip = (pick + F - 1) % F, iq = (pick + 1) % F;
+                const uint32_t p = front[ip], c = front[pick], q = front[iq];
+                const uint32_t owner = sizeOf(edgeSpringl[ip]) >= sizeOf(edgeSpringl[pick]) ? edgeSpringl[ip] : edgeSpringl[pick];
+                const Vec3 nc = normalAt(c);
+                // Close the corner when it is sharp, or when its neighbors are close enough for a well-shaped triangle.
+                const float span = distance(at[p], at[q]), local = 0.5f * (distance(at[p], at[c]) + distance(at[q], at[c]));
+                if (pickAngle < kCloseDegrees * kPi / 180.0 || (pickAngle < kWideDegrees * kPi / 180.0 && span <= kCloseSpan * local)) {
+                    const std::array<uint32_t, 3> tri = {p, q, c};
+                    if (!sound(tri, at, nc)) {
+                        ok = false;
+                        break;
+                    }
+                    fill.push_back(tri);
+                    fillSpringl.push_back(owner);
+                    for (int k = 0; k < 3; k++) added[key(tri[k], tri[(k + 1) % 3])] = 1;
+                    edgeSpringl[ip] = owner;  // the new front edge p -> q
+                    front.erase(front.begin() + static_cast<std::ptrdiff_t>(pick));
+                    edgeSpringl.erase(edgeSpringl.begin() + static_cast<std::ptrdiff_t>(pick));
+                    continue;
+                }
+                // A new vertex on the bisector, at the local edge length, in the tangent plane.
+                const Vec3 e1 = at[p] - at[c], e2 = at[q] - at[c];
+                const float L = 0.5f * (e1.norm() + e2.norm());
+                Vec3 d = normalizedOrZero(Vec3(e1 - nc * nc.dot(e1)));
+                const float half = static_cast<float>(0.5 * pickAngle);
+                d = d * std::cos(half) + nc.cross(d) * std::sin(half);  // rotate toward e2 about nc
+                const uint32_t fresh = static_cast<uint32_t>(at.size());
+                at.push_back(at[c] + L * d);
+                nrm.push_back(nc);
+                const std::array<uint32_t, 3> t1 = {p, fresh, c}, t2 = {fresh, q, c};
+                if (!sound(t1, at, nc)) {
+                    ok = false;
+                    break;
+                }
+                for (int k = 0; k < 3; k++) added[key(t1[k], t1[(k + 1) % 3])] = 1;
+                if (!sound(t2, at, nc)) {
+                    ok = false;
+                    break;
+                }
+                for (int k = 0; k < 3; k++) added[key(t2[k], t2[(k + 1) % 3])] = 1;
+                fill.push_back(t1);
+                fill.push_back(t2);
+                fillSpringl.push_back(owner);
+                fillSpringl.push_back(owner);
+                front[pick] = fresh;  // edges p -> fresh and fresh -> q
+                edgeSpringl[ip] = owner;
+                edgeSpringl[pick] = owner;
+            }
+            if (ok && front.size() == 3) {
+                const std::array<uint32_t, 3> tri = {front[0], front[2], front[1]};
+                const Vec3 facingNormal = normalizedOrZero(Vec3(normalAt(front[0]) + normalAt(front[1]) + normalAt(front[2])));
+                if (sound(tri, at, facingNormal)) {
+                    fill.push_back(tri);
+                    size_t biggest = 0;
+                    for (size_t i = 1; i < 3; i++) {
+                        if (sizeOf(edgeSpringl[i]) > sizeOf(edgeSpringl[biggest])) biggest = i;
+                    }
+                    fillSpringl.push_back(edgeSpringl[biggest]);
+                    filled = true;
+                    out.holesFilledFront++;
+                }
+            }
+        }
+        // Last resort: cover the hole with a patch of its own that overlaps its neighbors: copies of the loop's
+        // vertexes pushed outward in the tangent plane by kOverlapFraction of the mean edge, triangulated in the best
+        // plane (Delaunay when the outline projects to a simple polygon, else a fan from its middle), keeping the
+        // triangles that face the surface. It shares no vertex with the mesh: it adds overlap, never a topology break.
+        if (!filled) {
+            fill.clear();
+            fillSpringl.clear();
+            at.assign(X.begin(), X.end());
+            const Vec3 u = normalizedOrZero(Vec3(std::abs(N3.x()) < 0.9f ? Vec3::UnitX().cross(N3) : Vec3::UnitY().cross(N3)));
+            const Vec3 w = N3.cross(u);
+            const float push = kOverlapFraction * static_cast<float>(meanEdge);
+            std::vector<uint32_t> copy(n);
+            std::vector<P2> points(n);
+            for (size_t k = 0; k < n; k++) {
+                const uint32_t v = loop[(n - k) % n];  // counterclockwise about N3
+                const Vec3 d = X[v] - center;
+                const Vec3 pos = X[v] + push * normalizedOrZero(Vec3(d - N3 * N3.dot(d)));
+                copy[k] = static_cast<uint32_t>(at.size());
+                at.push_back(pos);
+                points[k] = P2((pos - center).dot(u), (pos - center).dot(w));
+            }
+            std::vector<std::array<uint32_t, 3>> tris;
+            std::vector<uint8_t> used;
+            if (SimplePolygon(points, n) && TriangulatePolygon(points, n, 0, 0.0, tris, used)) {
+                for (auto &t : tris) t = {copy[t[0]], copy[t[1]], copy[t[2]]};
+            } else {
+                tris.clear();
+                const uint32_t middle = static_cast<uint32_t>(at.size());
+                at.push_back(center);
+                for (size_t k = 0; k < n; k++) tris.push_back({middle, copy[k], copy[(k + 1) % n]});
+            }
+            for (const auto &t : tris) {
+                const Vec3 nrm = (at[t[1]] - at[t[0]]).cross(at[t[2]] - at[t[0]]);
+                if (nrm.squaredNorm() <= 1E-12f || nrm.dot(N3) <= 0.0f) continue;
+                fill.push_back(t);
+                fillSpringl.push_back(TS[edgeTriangle[best]]);
+            }
+            if (!fill.empty()) {
+                filled = true;
+                out.holesFilledOverlap++;
+            }
+        }
+        if (!filled) {
+            out.holesLeftOpen++;
+            continue;
+        }
+        // Commit: the new vertexes (at copies X, then appends) and triangles; later holes see their edges.
+        const uint32_t firstNew = static_cast<uint32_t>(X.size());
+        for (size_t i = firstNew; i < at.size(); i++) X.push_back(at[i]);
+        for (size_t f = 0; f < fill.size(); f++) {
+            const uint32_t t = static_cast<uint32_t>(T.size());
+            T.push_back(fill[f]);
+            TS.push_back(fillSpringl[f]);
+            for (int k = 0; k < 3; k++) directed[key(fill[f][k], fill[f][(k + 1) % 3])] = t;
+        }
+        out.holeTriangles += fill.size();
+    }
+    RegionsFromMesh(out, N);
+}
+
+// Gives each fan of triangles (joined through shared edges) around a pinched vertex its own copy of it, in the same
+// place: nothing moves, and no edge, region or open edge changes. A springl's corner follows the springl's first
+// triangle there (its own triangles come before any filler it owns). Returns how many vertexes were pinched.
+size_t SeparatePinches(StickySpringls &out, const std::vector<uint32_t> &springlOfCorner)
+{
+    const uint32_t V = static_cast<uint32_t>(out.vertexes.size());
+    std::vector<std::vector<uint32_t>> around(V), cornersAt(V);
+    for (uint32_t t = 0; t < out.triangles.size(); t++) {
+        for (uint32_t v : out.triangles[t]) around[v].push_back(t);
+    }
+    for (uint32_t k = 0; k < out.cornerVertex.size(); k++) {
+        if (out.cornerVertex[k] != kNone) cornersAt[out.cornerVertex[k]].push_back(k);
+    }
+    for (uint32_t v = 0; v < V; v++) {
+        const auto &tris = around[v];
+        std::vector<size_t> fan(tris.size());
+        for (size_t i = 0; i < fan.size(); i++) fan[i] = i;
+        const auto find = [&](size_t i) {
+            while (fan[i] != i) i = fan[i] = fan[fan[i]];
+            return i;
+        };
+        std::unordered_map<uint32_t, size_t> spoke;  // the other end of an edge at v -> a triangle on it
+        for (size_t i = 0; i < tris.size(); i++) {
+            for (uint32_t w : out.triangles[tris[i]]) {
+                if (w == v) continue;
+                const auto [it, fresh] = spoke.emplace(w, i);
+                if (!fresh) fan[find(i)] = find(it->second);
+            }
+        }
+        std::vector<uint32_t> copyOf(tris.size(), kNone);  // by fan; the first keeps v
+        bool first = true, pinched = false;
+        for (size_t i = 0; i < tris.size(); i++) {
+            uint32_t &copy = copyOf[find(i)];
+            if (copy == kNone) {
+                if (first) {
+                    copy = v;
+                } else {
+                    copy = static_cast<uint32_t>(out.vertexes.size());
+                    const Vec3 position = out.vertexes[v];
+                    out.vertexes.push_back(position);
+                    pinched = true;
+                }
+                first = false;
+            }
+        }
+        if (!pinched) continue;
+        out.pinchesSeparated++;
+        for (uint32_t k : cornersAt[v]) {
+            const uint32_t n = springlOfCorner[k];
+            for (size_t i = 0; i < tris.size(); i++) {
+                if (out.triangleSpringl[tris[i]] != n) continue;
+                out.cornerVertex[k] = copyOf[find(i)];
+                break;
+            }
+        }
+        for (size_t i = 0; i < tris.size(); i++) {
+            for (uint32_t &w : out.triangles[tris[i]]) {
+                if (w == v) w = copyOf[find(i)];
+            }
+        }
+    }
+    return out.pinchesSeparated;
 }
 }  // namespace
 
@@ -1497,6 +2200,10 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
         for (size_t n = 0; n < N; n++) groupOf[n] = group(static_cast<uint32_t>(n));
         ZipperOpenEdges(out, facing, groupOf, tolerance, foldCos);
     }
+    if (options.fillHoles && !out.triangles.empty()) FillHoles(out, N, tolerance);
+    // Welding and zipper merges refuse pinches, but a zipper split whose seam never zips shut leaves one. Last, as the
+    // hole filling needs the vertexes shared.
+    if (options.avoidFoldsAndOverlaps && SeparatePinches(out, m.vertexSpringl) > 0) RegionsFromMesh(out, N);
     return out;
 }
 
@@ -1511,7 +2218,9 @@ bool WriteStickyPly(std::ostream &out, const StickySpringls &s, std::string &err
     PlyTable table;
     table.comments = {"sticky springls", "edges " + std::to_string(s.edgeCount) + ", stitched pairs " + std::to_string(s.stitchedPairs) + ", open edges " +
                                              std::to_string(s.openEdges.size()) + ", regions " + std::to_string(s.regionClosed.size()) + ", watertight " +
-                                             std::to_string(s.closedRegions()) + ", snapped vertexes " + std::to_string(s.snappedVertexes)};
+                                             std::to_string(s.closedRegions()) + ", snapped vertexes " + std::to_string(s.snappedVertexes) + ", holes " +
+                                             std::to_string(s.holesFound) + " (filled " + std::to_string(s.holesFilledDelaunay + s.holesFilledFront) + ", covered by overlap " +
+                                             std::to_string(s.holesFilledOverlap) + ", unclean " + std::to_string(s.holesUnclean) + ")"};
     PlyElement &vertex = table.elements.emplace_back();
     vertex.name = "vertex";
     vertex.count = s.vertexes.size();
