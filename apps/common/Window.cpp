@@ -59,6 +59,7 @@ int Run3D(const Invocation &inv, Experiment &experiment)
                      : layer == "primal" ? &display.visibility.primal
                      : layer == "dual"   ? &display.visibility.dual
                      : layer == "tracked"  ? &display.visibility.trackedSurface
+                     : layer == "wireframe" ? &display.visibility.wireframe
                                          : &display.visibility.particles;
         *flag = false;
     }

@@ -405,6 +405,8 @@ int RunGui(Experiment &experiment, const DisplayOptions &options)
                     ImGui::RadioButton("Iso-surface", &shown, 1);
                     visibility.trackedSurface = shown == 0;
                 }
+                // Mesh wireframes and the sticky regions' borders, in every panel.
+                ImGui::Checkbox("Wireframe", &visibility.wireframe);
                 if (!hasTracked || hasSpringls) ImGui::Checkbox("IsoSurface", &visibility.isoSurface);
                 if (hasSpringls) {
                     ImGui::Checkbox(hasDual ? "Primal Springls" : "Springls", &visibility.primal);

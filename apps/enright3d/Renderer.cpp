@@ -69,8 +69,8 @@ constexpr float kLineBiasVoxels = 0.05f;
 const Vec3 kWireColor(0.5f, 0.5f, 0.5f);
 const Vec3 kIsoWireColor(0.2f, 0.2f, 0.22f);  // the iso-surface's wireframe, over its matcap shading
 const Vec3 kBadColor(0.9f, 0.1f, 0.1f);       // tracked mesh triangles that fold over or overlap
-const Vec3 kTrackedTint(0.36f, 0.72f, 0.42f);  // the tracked mesh's surface (matcap tinted green)
-const Vec3 kTrackedWireColor(0.66f, 0.68f, 0.70f);  // its wireframe, lighter than the iso-surface's
+const Vec3 kTrackedTint(1.0f, 1.0f, 1.0f);  // the tracked mesh's surface (matcap, untinted white)
+const Vec3 kTrackedWireColor(0.36f, 0.37f, 0.40f);  // its wireframe, a little lighter than the iso-surface's
 constexpr float kWirePixels = 1.0f;
 const Vec3 kStickyWireColor(0.25f, 0.25f, 0.28f);
 const Vec3 kStickyBorderColor(0.0f, 0.0f, 0.0f);  // outline of each welded region (edges only one of its triangles uses)
@@ -767,6 +767,7 @@ struct Renderer::Impl {
                 glUniform1f(surface.at("uDepthBias"), layer);
                 SetVec3(surface.at("uTint"), kSpringlColors[w]);
                 g.stickySurface[w].draw(GL_TRIANGLES);
+                if (!visibility.wireframe) continue;
                 glUseProgram(line.id);
                 glUniformMatrix4fv(line.at("uMvp"), 1, GL_FALSE, mvp.data());
                 glUniform2f(line.at("uViewport"), static_cast<float>(viewport[2]), static_cast<float>(viewport[3]));
@@ -782,7 +783,7 @@ struct Renderer::Impl {
             }
             glUseProgram(surface.id);
         }
-        if (isoOnly) {
+        if (isoOnly && visibility.wireframe) {
             GLint viewport[4] = {0, 0, 1, 1};
             glGetIntegerv(GL_VIEWPORT, viewport);
             glUseProgram(line.id);
@@ -794,7 +795,7 @@ struct Renderer::Impl {
             g.isoWire.draw(GL_LINES);
             glUseProgram(surface.id);
         }
-        if (showTracked) {
+        if (showTracked && visibility.wireframe) {
             GLint viewport[4] = {0, 0, 1, 1};
             glGetIntegerv(GL_VIEWPORT, viewport);
             glUseProgram(line.id);

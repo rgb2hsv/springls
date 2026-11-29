@@ -116,7 +116,7 @@ std::unique_ptr<argparse::ArgumentParser> MakeParser(const Demo &demo, bool with
     p.add_argument("-e", "--elements", "--element").help("springl element type: quad|triangle");
     // 3D Enright
     p.add_argument("--hide").help(
-        "comma-separated layers to hide initially: 3D Enright: iso,primal,dual,particles,tracked (shows the iso-surface instead); sphere: "
+        "comma-separated layers to hide initially: 3D Enright: iso,primal,dual,particles,tracked (shows the iso-surface instead),wireframe (mesh wireframes and sticky region borders); sphere: "
         "regions,isolines,springls,particles,vertices,normals,contour,arrows,reference,wireframe");
     p.add_argument("--particles").default_value(false).implicit_value(true).help("show springl particles (hidden by default)");
     p.add_argument("--capsules")
@@ -503,7 +503,7 @@ bool ParseHiddenLayers(const std::string &hide, std::vector<std::string> &layers
 {
     layers.clear();
     for (const std::string &layer : SplitList(hide)) {
-        if (layer != "iso" && layer != "primal" && layer != "dual" && layer != "particles" && layer != "tracked") {
+        if (layer != "iso" && layer != "primal" && layer != "dual" && layer != "particles" && layer != "tracked" && layer != "wireframe") {
             error = "error: --hide: unknown layer '" + layer + "'";
             return false;
         }

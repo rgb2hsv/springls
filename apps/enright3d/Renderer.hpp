@@ -43,6 +43,9 @@ struct Visibility {
     // in the constellation's springl color, with the mesh's wireframe and each welded region outlined in thick black.
     bool sticky = false;
     float stickyOverlap = 0.3f;
+    // The wireframe over a mesh (the iso-surface's, the tracked mesh's, the sticky mesh's) and the sticky regions'
+    // black borders. Mesh tracking's red outlines of folded or overlapping triangles stay either way.
+    bool wireframe = true;
 };
 
 // Sticky springl options from the view settings (welding within twice the capsule radius; every constellation, each on its own).

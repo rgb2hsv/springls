@@ -1651,7 +1651,7 @@ earlier schedule).</p>
   </figure>
 </div>
 <p class="gallery-caption"><span class="fig">Figure 20.</span> The 3D Enright test with mesh tracking, T = 3: the tracked
-mesh, green with its wireframe (with <code>--set checkMesh=1</code>, triangles that fold over or overlap are drawn
+mesh, white with its wireframe (with <code>--set checkMesh=1</code>, triangles that fold over or overlap are drawn
 red). The poster shows t = T/2.</p>
 
 <p>Table 11 sets mesh tracking beside the springl methods of Table 5 and 6 on the same test and grid
@@ -1987,7 +1987,8 @@ have spent the same compute; <code>same-time</code> steps whichever is behind in
 list of these keys or <code>all</code> (the five springl methods). <code>--elements</code> is <code>quad</code> (default) or <code>triangle</code>. <code>--grid</code> defaults to 128³ for the uniform
 methods and a 32³ base grid for the adaptive ones, refined <code>--max-depth</code> times (default 3, i.e.
 256³ equivalent). <code>--csv</code>, <code>--frames</code>, <code>--frame-size</code>, <code>--paused</code> and <code>--exit-when-done</code> work as in
-2D; <code>--zoom</code>, <code>--hide iso,primal,dual</code>, <code>--particles</code> (particles are hidden by default)
+2D; <code>--zoom</code>, <code>--hide iso,primal,dual,particles,tracked,wireframe</code> (<code>wireframe</code>: the mesh wireframes
+and the sticky region borders), <code>--particles</code> (particles are hidden by default)
 and <code>--capsules</code> / <code>--no-capsules</code> (capsules are on by default for the DoubleWeave methods) set
 the initial view. <code>--sticky</code> draws sticky springls (<a href="#sticky">§3.16</a>) in place of the springls; with
 <code>--frames</code>, each frame also saves every run's sticky mesh as <code>sticky_&lt;method&gt;_&lt;frame&gt;.ply</code>.
@@ -1995,7 +1996,8 @@ In the GUI, Sticky (with its Min Overlap slider and Save sticky PLY) does the sa
 
 <p><strong>GUI controls:</strong> Space pauses, left-drag rotates, right-drag (or shift-drag) pans, the scroll wheel
 zooms, R resets the view. The sidebar has the Re-sampling switch, the quad / triangle choice
-(restarts the run), and the visualization toggles: IsoSurface, Primal / Dual Springls, Particles,
+(restarts the run), and the visualization toggles: Wireframe (the wireframe over the iso-surface, the tracked
+mesh or the sticky mesh, and the sticky region borders), IsoSurface, Primal / Dual Springls, Particles,
 and Capsules with their Capsule Radius (0 to 1.5 voxels). Each panel is one forward
 pass that stacks the iso-surface (near white), then the dual springls (muted blue), then the
 primal springls (muted red) on top, all matcap <sup class="ref"><a href="#ref-12">[12]</a></sup> shaded with the matcap tinted

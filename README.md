@@ -125,7 +125,7 @@ regularized, seams straightened; `--set chartTriangles=N` for another limit, `--
 share of it each chart aims at (0.5, which sets the chart count; meshlet-optimizer uses 0.375), `--set meshletCharts=0` for
 the raw CVT, `--set chartTriangles=0` for independent sets of operations over the whole mesh). Remeshed
 triangles join the chart they were made from, so the charts deform with the surface; a second pass
-remeshes the band along the chart borders. The tracked mesh is drawn green with a gray wireframe.
+remeshes the band along the chart borders. The tracked mesh is drawn white with a gray wireframe.
 `--set checkMesh=1` checks the mesh after every step for fold-overs (adjacent normals more than
 `foldDegrees`, default 120, apart) and overlapping triangles: the counts are in the panel header and the
 summary, and the offending triangles are drawn in red.
