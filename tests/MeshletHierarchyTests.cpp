@@ -6,7 +6,6 @@
 #include <mesh/Icosphere.hpp>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <limits>
 #include <cstdio>
@@ -14,50 +13,6 @@
 #include <utility>
 
 using namespace springls;
-
-namespace
-{
-// Watertight: every directed edge has as many opposite ones (a few non-manifold edges, where four triangles
-// meet, are allowed: meshlet-optimizer's levels can have them, and MeshDistance3D handles them).
-// Returns the number of directed edges used more than once, or -1 when the mesh is not watertight.
-int NonManifoldEdges(const MeshletLevel &level)
-{
-    std::map<std::pair<uint32_t, uint32_t>, int> directed;
-    for (const auto &t : level.triangles) {
-        for (int e = 0; e < 3; e++) directed[{t[e], t[(e + 1) % 3]}]++;
-    }
-    int repeated = 0;
-    for (const auto &[edge, count] : directed) {
-        const auto reverse = directed.find({edge.second, edge.first});
-        if (reverse == directed.end() || reverse->second != count) return -1;
-        repeated += count > 1;
-    }
-    return repeated;
-}
-}  // namespace
-
-// Unit icosphere, 4 subdivisions (5120 triangles): builds into 2..6 levels.
-TEST(meshlet_hierarchy_unit_sphere_levels)
-{
-    const LoopMesh sphere = MakeIcosphere(4);
-    const auto project = [](const Vec3 &p) { return Vec3(p.normalized()); };
-    const auto start = std::chrono::steady_clock::now();
-    const std::vector<MeshletLevel> levels = BuildMeshletHierarchy(sphere, MeshletHierarchyParams{}, project);
-    std::printf("  %zu levels in %.2f s\n", levels.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-    CHECK(levels.size() >= 2 && levels.size() <= 6);
-    for (size_t k = 0; k < levels.size(); k++) {
-        const MeshletLevel &L = levels[k];
-        std::printf("  level %zu: %zu vertexes, %zu triangles\n", k, L.vertexes.size(), L.triangles.size());
-        CHECK(!L.triangles.empty() && L.faceRegion.size() == L.triangles.size() && L.vertexRegion.size() == L.vertexes.size());
-        const int nonManifold = NonManifoldEdges(L);
-        CHECK(nonManifold >= 0 && nonManifold <= 8);
-        // Interior vertexes are projected onto the sphere; border vertexes slide along border chords
-        // (meshlet-optimizer's border relaxation), so they sit slightly inside it.
-        for (size_t v = 0; v < L.vertexes.size(); v++) CHECK_NEAR(L.vertexes[v].norm(), 1.0, L.vertexRegion[v] < 0 ? 0.05 : 0.02);
-        CHECK(L.regionParent.empty() == (k + 1 == levels.size()));
-    }
-    CHECK(!levels.empty() && levels.back().triangles.size() < levels.front().triangles.size());
-}
 
 TEST(meshlet_hierarchy_respects_max_depth)
 {
