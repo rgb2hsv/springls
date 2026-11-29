@@ -8,7 +8,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
-#include <execution>
 #include <limits>
 #include <memory>
 #include <span>
@@ -35,10 +34,7 @@ uint32_t KeyHigh(uint64_t key) { return static_cast<uint32_t>(key & 0xffffffffu)
 template <class It, class Less>
 void Sort(bool parallel, It begin, It end, Less less)
 {
-    if (parallel)
-        std::sort(std::execution::par, begin, end, less);
-    else
-        std::sort(begin, end, less);
+    ParallelSort(begin, end, less, parallel);
 }
 template <class It>
 void Sort(bool parallel, It begin, It end)

@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <execution>
 #include <numbers>
 #include <utility>
 
@@ -83,7 +82,7 @@ std::vector<std::pair<uint32_t, uint32_t>> FindIntersectingPairs(const TriangleS
             for (int y = lo[f].y(); y <= hi[f].y(); y++)
                 for (int x = lo[f].x(); x <= hi[f].x(); x++) bins[at++] = {key(Vec3i(x, y, z)), static_cast<uint32_t>(f)};
     }
-    std::sort(std::execution::par, bins.begin(), bins.end());
+    ParallelSort(bins.begin(), bins.end());
     std::vector<size_t> cellStarts;
     for (size_t i = 0; i < bins.size(); i++) {
         if (i == 0 || bins[i].first != bins[i - 1].first) cellStarts.push_back(i);
@@ -136,7 +135,7 @@ MeshCheck CheckMesh(const TriangleSurface &mesh, const MeshCheckParams &params)
             halves[3 * f + e] = {(static_cast<uint64_t>(std::min(a, b)) << 32) | std::max(a, b), static_cast<uint32_t>(f)};
         }
     }
-    std::sort(std::execution::par, halves.begin(), halves.end());
+    ParallelSort(halves.begin(), halves.end());
     std::vector<Vec3> normals(F);
     for (size_t f = 0; f < F; f++) {
         const Vec3 n = (P[tris[f][1]] - P[tris[f][0]]).cross(P[tris[f][2]] - P[tris[f][0]]);
