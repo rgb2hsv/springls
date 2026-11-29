@@ -47,7 +47,7 @@ bool LevelSetMethod3D::step()
         tuning.maxStepVoxels, [this](double t) { return maxContourSpeed(mManifold.isoSurface.vertexes, t); },
         [this](double t, float dt) {
             mBand.evolve(
-                [&](int i, int j, int k) { return dt * particleVelocity(Vec3(static_cast<float>(i), static_cast<float>(j), static_cast<float>(k)), t); },
+                [&](int i, int j, int k) -> Vec3 { return dt * particleVelocity(Vec3(static_cast<float>(i), static_cast<float>(j), static_cast<float>(k)), t); },
                 dt * mCurvatureWeight, 1.0f);
         });
     extractSurface();

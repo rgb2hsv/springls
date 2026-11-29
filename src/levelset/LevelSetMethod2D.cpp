@@ -39,7 +39,7 @@ bool LevelSetMethod2D::step()
     advanceWithFlow(
         tuning.maxStepPixels, [this](double t) { return maxContourSpeed(mManifold.vertexLocations, t); },
         [this](double t, float dt) {
-            mBand.evolve([&](int i, int j) { return dt * particleVelocity(Vec2(static_cast<float>(i), static_cast<float>(j)), t); }, dt * mCurvatureWeight,
+            mBand.evolve([&](int i, int j) -> Vec2 { return dt * particleVelocity(Vec2(static_cast<float>(i), static_cast<float>(j)), t); }, dt * mCurvatureWeight,
                          1.0f);
         });
     solveUniformContour();
