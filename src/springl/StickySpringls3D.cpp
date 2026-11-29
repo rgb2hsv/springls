@@ -220,9 +220,20 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options)
         if (std::min(ProjectedOverlap(a, b, c, d), ProjectedOverlap(c, d, a, b)) <= minOverlap * longer) return std::nullopt;
         return std::make_pair(gap2, distanceSqr(a, d) + distanceSqr(b, c));
     };
+    // Every pair scores independently (in parallel); the qualifying ones are then ranked.
+    const int pairCount = static_cast<int>(pairs.size());
+    std::vector<std::pair<float, float>> score(pairs.size());
+    std::vector<uint8_t> qualifies(pairs.size(), 0);
+    SPRINGLS_OMP(omp parallel for schedule(static) if (pairCount >= kParallelMinHeavyItems))
+    for (int i = 0; i < pairCount; i++) {
+        if (const auto cost = measure(pairs[i].first, pairs[i].second)) {
+            score[i] = *cost;
+            qualifies[i] = 1;
+        }
+    }
     std::vector<std::pair<std::pair<float, float>, uint32_t>> ranked;  // (distance, weld), pair
     for (uint32_t i = 0; i < pairs.size(); i++) {
-        if (const auto cost = measure(pairs[i].first, pairs[i].second)) ranked.emplace_back(*cost, i);
+        if (qualifies[i]) ranked.emplace_back(score[i], i);
     }
     std::sort(ranked.begin(), ranked.end());
 
@@ -246,34 +257,63 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options)
         return true;
     };
 
+    // Per included springl: its first triangle and, for fanned springls, its particle's vertex slot.
+    std::vector<uint32_t> includedSpringls, firstTriangle(N + 1, 0), particleSlot(N, kNone);
+    uint32_t triangleTotal = 0, particleTotal = 0;
+    for (size_t n = 0; n < N; n++) {
+        firstTriangle[n] = triangleTotal;
+        if (!included[n]) continue;
+        includedSpringls.push_back(static_cast<uint32_t>(n));
+        const int K = m.springlSize(n);
+        triangleTotal += (K == 3) ? 1 : (K == 4) ? 2 : static_cast<uint32_t>(K);
+        if (K > 4) particleSlot[n] = particleTotal++;
+    }
+    firstTriangle[N] = triangleTotal;
+    const int edgeTotal = static_cast<int>(edges.size());
+    std::vector<uint32_t> rootOf(C, kNone), weldVertex(C, kNone), vertexRoot;
     // Builds the mesh of the welds: one vertex per weld at the mean of its corners (snapping), and the
     // triangles of every springl; triangleCorners keeps each triangle's springl corners (kNone: the particle).
+    // Numbering is sequential (cheap); positions and triangles are filled in parallel.
     std::vector<std::array<uint32_t, 3>> triangleCorners;
     const auto buildMesh = [&](Welds &welds) {
-        out.vertexes.clear();
-        out.triangles.clear();
-        out.triangleSpringl.clear();
-        triangleCorners.clear();
-        out.cornerVertex.assign(C, kNone);
-        std::vector<uint32_t> weldVertex(C, kNone);
+        // find() compresses paths, so the roots are flattened first, on one thread.
+        std::fill(weldVertex.begin(), weldVertex.end(), kNone);
+        vertexRoot.clear();
         for (uint32_t v : edges) {
-            const uint32_t r = welds.find(v);
+            const uint32_t r = rootOf[v] = welds.find(v);
             if (weldVertex[r] == kNone) {
-                weldVertex[r] = static_cast<uint32_t>(out.vertexes.size());
-                out.vertexes.push_back(welds.position(r));
+                weldVertex[r] = static_cast<uint32_t>(vertexRoot.size());
+                vertexRoot.push_back(r);
             }
-            out.cornerVertex[v] = weldVertex[r];
         }
-        for (size_t n = 0; n < N; n++) {
-            if (!included[n]) continue;
+        const int W = static_cast<int>(vertexRoot.size());
+        out.vertexes.resize(static_cast<size_t>(W) + particleTotal);
+        out.cornerVertex.assign(C, kNone);
+        out.triangles.resize(triangleTotal);
+        out.triangleSpringl.resize(triangleTotal);
+        triangleCorners.resize(triangleTotal);
+        SPRINGLS_OMP(omp parallel for schedule(static) if (W >= kParallelMinLightItems))
+        for (int i = 0; i < W; i++) {
+            const uint32_t r = vertexRoot[i];
+            out.vertexes[i] = (welds.sum[r] / static_cast<double>(welds.count[r])).cast<float>();
+        }
+        SPRINGLS_OMP(omp parallel for schedule(static) if (edgeTotal >= kParallelMinLightItems))
+        for (int i = 0; i < edgeTotal; i++) out.cornerVertex[edges[i]] = weldVertex[rootOf[edges[i]]];
+        const int S = static_cast<int>(includedSpringls.size());
+        SPRINGLS_OMP(omp parallel for schedule(static) if (S >= kParallelMinLightItems))
+        for (int j = 0; j < S; j++) {
+            const uint32_t n = includedSpringls[j];
             const uint32_t s0 = m.springlBegin(n);
             const int K = m.springlSize(n);
             const uint32_t *vertex = out.cornerVertex.data() + s0;
+            const uint32_t center = (particleSlot[n] == kNone) ? kNone : static_cast<uint32_t>(W) + particleSlot[n];
+            uint32_t t = firstTriangle[n];
             const auto push = [&](uint32_t a, uint32_t b, uint32_t c) {
-                const auto mesh = [&](uint32_t i) { return i == kNone ? static_cast<uint32_t>(out.vertexes.size() - 1) : vertex[i - s0]; };
-                out.triangles.push_back({mesh(a), mesh(b), mesh(c)});
-                out.triangleSpringl.push_back(static_cast<uint32_t>(n));
-                triangleCorners.push_back({a, b, c});
+                const auto mesh = [&](uint32_t i) { return i == kNone ? center : vertex[i - s0]; };
+                out.triangles[t] = {mesh(a), mesh(b), mesh(c)};
+                out.triangleSpringl[t] = n;
+                triangleCorners[t] = {a, b, c};
+                t++;
             };
             if (K == 3) {
                 push(s0, s0 + 1, s0 + 2);
@@ -289,7 +329,7 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options)
                 }
             } else {
                 // Dual cells need not be convex: fan from the particle.
-                out.vertexes.push_back(m.springlParticles[n]);
+                out.vertexes[center] = m.springlParticles[n];
                 for (int k = 0; k < K; k++) push(kNone, s0 + k, s0 + (k + 1) % K);
             }
         }
@@ -388,104 +428,134 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options)
                 newlyBanned++;
             }
         };
-        const size_t T = out.triangles.size();
+        const int T = static_cast<int>(out.triangles.size());
+        const int V = static_cast<int>(out.vertexes.size());
+        // Triangles: normals, and whether each is turned against its springl (a fold-over).
         std::vector<Vec3> triangleNormal(T);
-        for (size_t t = 0; t < T; t++) {
+        std::vector<uint8_t> flipped(T, 0);
+        SPRINGLS_OMP(omp parallel for schedule(static) if (T >= kParallelMinLightItems))
+        for (int t = 0; t < T; t++) {
             const auto &tri = out.triangles[t];
             triangleNormal[t] = normalizedOrZero((out.vertexes[tri[1]] - out.vertexes[tri[0]]).cross(out.vertexes[tri[2]] - out.vertexes[tri[0]]));
-            // A triangle turned against its springl folds over.
-            if (triangleNormal[t].dot(facing[out.triangleSpringl[t]]) <= 0.0f) {
-                out.foldsAvoided++;
-                implicate(out.triangleSpringl[t]);
+            flipped[t] = triangleNormal[t].dot(facing[out.triangleSpringl[t]]) <= 0.0f ? 1 : 0;
+        }
+        for (int t = 0; t < T; t++) {
+            if (!flipped[t]) continue;
+            out.foldsAvoided++;
+            implicate(out.triangleSpringl[t]);
+        }
+        // The triangles about each vertex (counting sort: vertex -> its triangles).
+        std::vector<uint32_t> aroundStart(static_cast<size_t>(V) + 1, 0), around(3 * static_cast<size_t>(T));
+        for (const auto &tri : out.triangles) {
+            for (uint32_t v : tri) aroundStart[v + 1]++;
+        }
+        for (int v = 0; v < V; v++) aroundStart[v + 1] += aroundStart[v];
+        {
+            std::vector<uint32_t> fill(aroundStart.begin(), aroundStart.end() - 1);
+            for (int t = 0; t < T; t++) {
+                for (uint32_t v : out.triangles[t]) around[fill[v]++] = static_cast<uint32_t>(t);
             }
         }
-        // Edges: at most two triangles, wound oppositely (consistent orientation), turning no more than foldDegrees.
-        std::vector<std::tuple<uint64_t, uint32_t, bool>> halfEdges;  // undirected edge key, triangle, forward
-        halfEdges.reserve(3 * T);
-        for (uint32_t t = 0; t < T; t++) {
-            for (int k = 0; k < 3; k++) {
-                const uint32_t u = out.triangles[t][k], v = out.triangles[t][(k + 1) % 3];
-                halfEdges.emplace_back((static_cast<uint64_t>(std::min(u, v)) << 32) | std::max(u, v), t, u < v);
-            }
-        }
-        std::sort(halfEdges.begin(), halfEdges.end());
-        for (size_t j = 0; j < halfEdges.size();) {
-            size_t k = j;
-            while (k < halfEdges.size() && std::get<0>(halfEdges[k]) == std::get<0>(halfEdges[j])) k++;
-            const uint32_t t0 = std::get<1>(halfEdges[j]);
-            if (k - j > 2 || (k - j == 2 && std::get<2>(halfEdges[j]) == std::get<2>(halfEdges[j + 1]))) {
-                out.topologyAvoided++;
-                for (size_t q = j; q < k; q++) implicate(out.triangleSpringl[std::get<1>(halfEdges[q])]);
-            } else if (k - j == 2) {
-                const uint32_t t1 = std::get<1>(halfEdges[j + 1]);
-                if (triangleNormal[t0].dot(triangleNormal[t1]) < foldCos) {
-                    out.foldsAvoided++;
-                    implicate(out.triangleSpringl[t0]);
-                    implicate(out.triangleSpringl[t1]);
+        // Checks vertex v: its edges to higher vertexes (each edge once) carry at most two triangles, wound
+        // oppositely, turning no more than foldDegrees; and its triangles form one fan, or the weld pinches
+        // separate pieces of surface together. Reports each problem through the callbacks; returns their count.
+        const auto checkVertex = [&](uint32_t v, const auto &badEdge, const auto &foldEdge, const auto &pinched) {
+            const uint32_t begin = aroundStart[v], end = aroundStart[v + 1];
+            const uint32_t F = end - begin;
+            int problems = 0;
+            // Half-edges at v: (other vertex, triangle, forward = runs from the lower vertex to the higher).
+            std::vector<std::tuple<uint32_t, uint32_t, bool>> spokes;
+            spokes.reserve(2 * F);
+            for (uint32_t q = begin; q < end; q++) {
+                const uint32_t t = around[q];
+                for (int k = 0; k < 3; k++) {
+                    const uint32_t a = out.triangles[t][k], b = out.triangles[t][(k + 1) % 3];
+                    if (a == v) spokes.emplace_back(b, t, a < b);
+                    if (b == v) spokes.emplace_back(a, t, a < b);
                 }
             }
-            j = k;
-        }
-        // Vertexes: the triangles about each form one fan (joined through the edges at the vertex), or the
-        // weld pinches separate pieces of surface together.
-        {
-            std::vector<std::pair<uint32_t, uint32_t>> incident;  // vertex, triangle
-            incident.reserve(3 * T);
-            for (uint32_t t = 0; t < T; t++) {
-                for (uint32_t v : out.triangles[t]) incident.emplace_back(v, t);
-            }
-            std::sort(incident.begin(), incident.end());
-            std::vector<uint32_t> fan;
-            std::vector<std::pair<uint32_t, uint32_t>> spokes;  // other vertex, slot in fan
-            for (size_t j = 0; j < incident.size();) {
+            std::sort(spokes.begin(), spokes.end());
+            // Fan: triangles joined through a shared spoke.
+            std::vector<uint32_t> fan(F);
+            for (uint32_t q = 0; q < F; q++) fan[q] = q;
+            const auto slot = [&](uint32_t t) { return static_cast<uint32_t>(std::find(around.begin() + begin, around.begin() + end, t) - (around.begin() + begin)); };
+            const auto find = [&](uint32_t q) {
+                while (fan[q] != q) q = fan[q] = fan[fan[q]];
+                return q;
+            };
+            size_t pieces = F;
+            for (size_t j = 0; j < spokes.size();) {
                 size_t k = j;
-                while (k < incident.size() && incident[k].first == incident[j].first) k++;
-                const uint32_t v = incident[j].first;
-                const size_t F = k - j;
-                if (F > 1) {
-                    fan.resize(F);
-                    spokes.clear();
-                    for (size_t q = 0; q < F; q++) {
-                        fan[q] = static_cast<uint32_t>(q);
-                        for (uint32_t w : out.triangles[incident[j + q].second]) {
-                            if (w != v) spokes.emplace_back(w, static_cast<uint32_t>(q));
-                        }
+                while (k < spokes.size() && std::get<0>(spokes[k]) == std::get<0>(spokes[j])) k++;
+                for (size_t q = j + 1; q < k; q++) {
+                    const uint32_t x = find(slot(std::get<1>(spokes[q]))), y = find(slot(std::get<1>(spokes[j])));
+                    if (x != y) {
+                        fan[x] = y;
+                        pieces--;
                     }
-                    std::sort(spokes.begin(), spokes.end());
-                    const auto find = [&](uint32_t q) {
-                        while (fan[q] != q) q = fan[q] = fan[fan[q]];
-                        return q;
-                    };
-                    size_t pieces = F;
-                    for (size_t q = 1; q < spokes.size(); q++) {
-                        if (spokes[q].first != spokes[q - 1].first) continue;
-                        const uint32_t x = find(spokes[q].second), y = find(spokes[q - 1].second);
-                        if (x != y) {
-                            fan[x] = y;
-                            pieces--;
-                        }
-                    }
-                    if (pieces > 1) {
-                        out.topologyAvoided++;
-                        for (size_t q = j; q < k; q++) implicate(out.triangleSpringl[incident[q].second]);
+                }
+                if (std::get<0>(spokes[j]) > v) {  // the edge (v, w), checked from its lower vertex
+                    if (k - j > 2 || (k - j == 2 && std::get<2>(spokes[j]) == std::get<2>(spokes[j + 1]))) {
+                        problems++;
+                        badEdge(spokes.begin() + j, spokes.begin() + k);
+                    } else if (k - j == 2 && triangleNormal[std::get<1>(spokes[j])].dot(triangleNormal[std::get<1>(spokes[j + 1])]) < foldCos) {
+                        problems++;
+                        foldEdge(std::get<1>(spokes[j]), std::get<1>(spokes[j + 1]));
                     }
                 }
                 j = k;
             }
+            if (F > 1 && pieces > 1) {
+                problems++;
+                pinched(begin, end);
+            }
+            return problems;
+        };
+        std::vector<uint8_t> troubled(V, 0);
+        {
+            const auto none2 = [](auto, auto) {};
+            SPRINGLS_OMP(omp parallel for schedule(dynamic, 1024) if (V >= kParallelMinLightItems))
+            for (int v = 0; v < V; v++) troubled[v] = checkVertex(static_cast<uint32_t>(v), none2, none2, none2) > 0 ? 1 : 0;
+        }
+        for (int v = 0; v < V; v++) {
+            if (!troubled[v]) continue;
+            checkVertex(
+                static_cast<uint32_t>(v),
+                [&](auto first, auto last) {
+                    out.topologyAvoided++;
+                    for (auto it = first; it != last; ++it) implicate(out.triangleSpringl[std::get<1>(*it)]);
+                },
+                [&](uint32_t t0, uint32_t t1) {
+                    out.foldsAvoided++;
+                    implicate(out.triangleSpringl[t0]);
+                    implicate(out.triangleSpringl[t1]);
+                },
+                [&](uint32_t begin, uint32_t end) {
+                    out.topologyAvoided++;
+                    for (uint32_t q = begin; q < end; q++) implicate(out.triangleSpringl[around[q]]);
+                });
         }
         // Two triangles overlap when they intersect once snapped but did not as springls.
         const auto original = [&](uint32_t corner, uint32_t n) { return corner == kNone ? m.springlParticles[n] : P[corner]; };
         TriangleSurface snapped;
         snapped.vertexes = out.vertexes;
         snapped.triangles = out.triangles;
-        for (const auto &[t, u] : FindIntersectingPairs(snapped)) {
+        const std::vector<std::pair<uint32_t, uint32_t>> intersecting = FindIntersectingPairs(snapped);
+        const int I = static_cast<int>(intersecting.size());
+        std::vector<uint8_t> overlapping(I, 0);
+        SPRINGLS_OMP(omp parallel for schedule(static) if (I >= kParallelMinHeavyItems))
+        for (int j = 0; j < I; j++) {
+            const auto [t, u] = intersecting[j];
             const uint32_t A = out.triangleSpringl[t], B = out.triangleSpringl[u];
             if (group(A) != group(B)) continue;  // constellations cover each other by design
             const auto &ct = triangleCorners[t], &cu = triangleCorners[u];
-            if (TrianglesIntersect(original(ct[0], A), original(ct[1], A), original(ct[2], A), original(cu[0], B), original(cu[1], B), original(cu[2], B))) continue;
+            overlapping[j] = TrianglesIntersect(original(ct[0], A), original(ct[1], A), original(ct[2], A), original(cu[0], B), original(cu[1], B), original(cu[2], B)) ? 0 : 1;
+        }
+        for (int j = 0; j < I; j++) {
+            if (!overlapping[j]) continue;
             out.overlapsAvoided++;
-            implicate(A);
-            implicate(B);
+            implicate(out.triangleSpringl[intersecting[j].first]);
+            implicate(out.triangleSpringl[intersecting[j].second]);
         }
         if (newlyBanned == 0) break;
     }
