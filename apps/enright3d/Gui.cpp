@@ -371,25 +371,8 @@ int RunGui(Experiment &experiment, const DisplayOptions &options)
                 }
             }
             if (ImGui::CollapsingHeader("Visualization", ImGuiTreeNodeFlags_DefaultOpen)) {
-                if (hasTracked) {
-                    // Mesh tracking shows one surface, with its wireframe.
-                    int shown = visibility.trackedSurface ? 0 : 1;
-                    ImGui::RadioButton("Tracked mesh", &shown, 0);
-                    ImGui::SameLine();
-                    ImGui::RadioButton("Iso-surface", &shown, 1);
-                    visibility.trackedSurface = shown == 0;
-                }
-                if (!hasTracked || hasSpringls) ImGui::Checkbox("IsoSurface", &visibility.isoSurface);
+                bool restitch = false;
                 if (hasSpringls) {
-                    ImGui::Checkbox(hasDual ? "Primal Springls" : "Springls", &visibility.primal);
-                    if (hasDual) ImGui::Checkbox("Dual Springls", &visibility.dual);
-                    ImGui::Checkbox("Particles", &visibility.particles);
-                    ImGui::Checkbox("Capsules", &visibility.capsules);
-                    // Leave room for the label to the right of the slider.
-                    ImGui::SetNextItemWidth(-(ImGui::CalcTextSize("Capsule Radius").x + ImGui::GetStyle().ItemInnerSpacing.x));
-                    ImGui::SliderFloat("Capsule Radius", &visibility.capsuleRadius, 0.0f, 1.5f, "%.2f");
-                    // Sticky springls re-stitch when a setting is released (the simulations stitch at the end of each step).
-                    bool restitch = visibility.sticky && ImGui::IsItemDeactivatedAfterEdit();
                     // Post-process: springls snapped into a mesh within the capsule radius (the springls are unchanged).
                     restitch |= ImGui::Checkbox("Sticky", &visibility.sticky);
                     if (visibility.sticky) {
@@ -413,6 +396,26 @@ int RunGui(Experiment &experiment, const DisplayOptions &options)
                             }
                         }
                     }
+                }
+                if (hasTracked) {
+                    // Mesh tracking shows one surface, with its wireframe.
+                    int shown = visibility.trackedSurface ? 0 : 1;
+                    ImGui::RadioButton("Tracked mesh", &shown, 0);
+                    ImGui::SameLine();
+                    ImGui::RadioButton("Iso-surface", &shown, 1);
+                    visibility.trackedSurface = shown == 0;
+                }
+                if (!hasTracked || hasSpringls) ImGui::Checkbox("IsoSurface", &visibility.isoSurface);
+                if (hasSpringls) {
+                    ImGui::Checkbox(hasDual ? "Primal Springls" : "Springls", &visibility.primal);
+                    if (hasDual) ImGui::Checkbox("Dual Springls", &visibility.dual);
+                    ImGui::Checkbox("Particles", &visibility.particles);
+                    ImGui::Checkbox("Capsules", &visibility.capsules);
+                    // Leave room for the label to the right of the slider.
+                    ImGui::SetNextItemWidth(-(ImGui::CalcTextSize("Capsule Radius").x + ImGui::GetStyle().ItemInnerSpacing.x));
+                    ImGui::SliderFloat("Capsule Radius", &visibility.capsuleRadius, 0.0f, 1.5f, "%.2f");
+                    // Sticky springls re-stitch when a setting is released (the simulations stitch at the end of each step).
+                    restitch |= visibility.sticky && ImGui::IsItemDeactivatedAfterEdit();
                     if (restitch) stepper.exclusive([&](Experiment &e) { ApplySticky(e, visibility); });
                 }
             }
