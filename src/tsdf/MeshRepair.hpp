@@ -1,0 +1,31 @@
+#pragma once
+// Gets a TSDF mesh ready for meshlet-optimizer, which needs a manifold mesh where every vertex has its own position.
+#include <core/Common3D.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace springls::tsdf
+{
+struct TriMesh {
+    Points3 vertexes;
+    std::vector<std::array<uint32_t, 3>> triangles;
+    std::vector<float> vertexScales;  // each vertex's cell width, h
+};
+
+struct RepairReport {
+    size_t piecesRemoved = 0, trianglesRemoved = 0;
+    size_t verticesCopied = 0;  // extra copies made
+};
+
+// Removes pieces (connected by edges) with fewer than minPieceTriangles triangles. Then copies vertices so that
+// every edge has at most two faces and every vertex has one fan of them. Copies move slightly apart, towards their
+// own faces, without flipping any. Throws std::runtime_error if float positions are too far apart for that.
+RepairReport repairMesh(TriMesh &mesh, int minPieceTriangles);
+
+// The positions of edges with one face, each with its smaller end first. Sorted, so meshes can be compared.
+using EdgePosition = std::array<std::array<float, 3>, 2>;
+std::vector<EdgePosition> openEdges(const TriMesh &mesh);
+}  // namespace springls::tsdf
