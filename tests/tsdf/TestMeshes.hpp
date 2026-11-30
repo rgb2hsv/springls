@@ -105,3 +105,39 @@ inline void append(TriMesh &mesh, const TriMesh &other)
     for (const auto &t : other.triangles) mesh.triangles.push_back({t[0] + base, t[1] + base, t[2] + base});
 }
 }  // namespace tsdf_test
+
+namespace tsdf_test
+{
+inline float bumps(float x, float y) { return 1.5f * std::sin(0.15f * x) * std::cos(0.11f * y) + 0.3f * std::sin(0.7f * x + 0.4f * y); }
+
+// An n x n bumpy grid of unit cells with bad spots like the ones surface nets can make, spread evenly. `bowTies` are
+// two cells that only touch at a corner, beside two missing cells. `fins` are flaps of two faces, standing on an
+// edge that already has two, so it has four.
+inline TriMesh damagedGrid(int n, int bowTies, int fins, const std::function<bool(int, int)> &keep = {})
+{
+    const int spots = bowTies + fins;
+    const int across = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(spots))));
+    const int step = n / (across + 1);
+    const auto spot = [&](int i) { return std::pair<int, int>(step / 2 + step * (i % across) + 2, step / 2 + step * (i / across) + 2); };
+    std::map<std::pair<int, int>, bool> missing;
+    for (int i = 0; i < bowTies; i++) {
+        const auto [x, y] = spot(i);
+        missing[{x, y}] = missing[{x + 1, y + 1}] = true;
+    }
+    TriMesh mesh = grid(n, n, 1.0f, bumps, [&](int x, int y) { return (!keep || keep(x, y)) && !missing.count({x, y}); });
+    std::map<std::pair<float, float>, uint32_t> at;
+    for (uint32_t v = 0; v < mesh.vertexes.size(); v++) at[{mesh.vertexes[v].x(), mesh.vertexes[v].y()}] = v;
+    for (int i = bowTies; i < spots; i++) {
+        const auto [x, y] = spot(i);
+        const uint32_t a = at.at({static_cast<float>(x), static_cast<float>(y)}), b = at.at({static_cast<float>(x + 1), static_cast<float>(y)});
+        const Vec3 middle = 0.5f * (mesh.vertexes[a] + mesh.vertexes[b]);
+        const uint32_t c = static_cast<uint32_t>(mesh.vertexes.size());
+        mesh.vertexes.push_back(middle + Vec3(0, 0.3f, 1));
+        mesh.vertexes.push_back(middle + Vec3(0, -0.3f, 1));
+        mesh.vertexScales.insert(mesh.vertexScales.end(), {1.0f, 1.0f});
+        mesh.triangles.push_back({a, b, c});
+        mesh.triangles.push_back({b, a, c + 1});
+    }
+    return mesh;
+}
+}  // namespace tsdf_test
