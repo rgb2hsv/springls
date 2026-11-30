@@ -334,6 +334,64 @@ quarter of it (ρ ≈ 24, r ≈ 4) was still at step 1600 of about 2550 after 31
 sheared to 4500 springls), and with `--max-level 2` it finishes (18 min) but does not come back (area
 +44%).
 
+## Adaptive TSDF
+
+`src/tsdf` turns depth maps into a triangle mesh. It's a separate library, `springls_tsdf`, and nothing else in springls
+uses it. Its public header, `tsdf/TsdfMesh.hpp`, works in C++17 and only uses standard types. To build just this library
+and its tests, use `-DSPRINGLS_TSDF_ONLY=ON`. That only needs the Eigen and meshlet-optimizer submodules, including
+meshlet-optimizer's own.
+
+1. **Fusion** (as in VRIP and KinectFusion): `TsdfGrid3D` is a variant of `AdaptiveGrid3D` that stores signed distances
+   and weights, and only has blocks near the surface. Voxels are at least 2 pixels wide in every view that sees the
+   surface there. Depth is never interpolated across a depth edge or a missing pixel.
+2. **Meshing:** this uses surface nets, as in `AdaptiveGrid3D::extractSurface()`, not marching cubes. The weights are a
+   mask, so there are no triangles where the distances aren't valid, and holes stay open.
+3. **Triangle sizes:** meshlet-optimizer makes coarser levels, which can be mixed without cracks. Regions are chosen so
+   that triangles have about the same area in pixels across the views (12 by default). At most 1% of the whole mesh's
+   triangles are under the minimum (1 pixel in their farthest view), if the levels allow it.
+
+`tsdf-metasphere` is an example, without a window. It makes depth maps of the metasphere from cameras all around it, at
+different distances, then reconstructs it:
+
+```
+./build/tsdf-metasphere --output metasphere                # with errors of half a pixel's width
+./build/tsdf-metasphere --output clean --noise 0 --check   # without errors
+./build/tsdf-metasphere --output hole --hole 20            # removes depth within 20 degrees of +z
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--input` | `assets/model/metasphere.ply` | closed triangle mesh (PLY) |
+| `--output` | `tsdf-metasphere-out` | folder for the results |
+| `--views`, `--width`, `--height` | 96, 320, 240 | number of depth maps, and their size |
+| `--near`, `--far` | 2.2, 6 | camera distances on the +x and -x sides, compared with the mesh's radius |
+| `--noise`, `--seed` | 0.5, 42 | standard deviation of the depth errors, in pixel widths at that depth, and their random seed |
+| `--hole` | 0 | removes depth this many degrees around +z |
+| `--voxel-pixels` | 2 | smallest voxel width in any view, in pixels (at least 2) |
+| `--triangle-area`, `--min-triangle-area` | 12, 1 | target median and smallest triangle areas, in pixels |
+| `--max-triangles` | 0 | makes triangles larger until they fit (0: no limit) |
+| `--check` | off | returns 1 if the result misses any limit in the report |
+
+It writes the depth maps (PNG), `tsdf.ply` (coloured by voxel width), `meshlets.ply` (coloured by level),
+`comparison.png` (the input, TSDF and meshlets, from a near and a far camera, with inside-out triangles in red) and
+`report.txt`. Every report compares the results with the limits, with or without `--check`.
+
+Measured on 16 threads. Distances are in voxels. "Covered" is the share of the visible input vertices that are within a
+voxel of the meshlet mesh, and has to be at least 99%. "Voxel sizes" has to be at least 2:
+
+| Run | Voxel sizes | 95% of the TSDF mesh | 95% of the meshlet mesh | Covered | Triangles | Time |
+|---|---|---|---|---|---|---|
+| `--noise 0` | **1 (fails)** | 0.34 | 0.46 | 99.2% | 3,797 | 2 s |
+| default | **1 (fails)** | 0.34 | 0.47 | 99.2% | 3,801 | 2 s |
+| `--hole 20` | **1 (fails)** | 0.34 | 0.53 | **98.7% (fails)** | 3,340 | 2 s |
+| `--noise 0 --near 1.5 --far 20 --width 2560 --height 1920` | 2 | 0.36 | 0.56 | **98.4% (fails)** | 3,454 | 49 s |
+
+All the other limits passed, and only the mesh with a hole has open edges. **So `--check` currently fails with the
+default options:** farther cameras see nearly all of the surface at an angle, so it only needs one voxel size. The last
+run was chosen because its cameras need two. Voxels there are 2 and 4 wide, and the metasphere is 116 across. Meshlet
+accuracy depends on the image size: without noise, the meshlet mesh's RMS error is 0.96 at 320 x 240, 0.33 at
+640 x 480 and 0.10 at 1280 x 960, in the mesh's units.
+
 ## Attributions
 
 The library depends on [Eigen](https://eigen.tuxfamily.org) 3.4.0,

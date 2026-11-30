@@ -301,6 +301,26 @@ TEST(tsdf_mask_stops_false_surfaces)
     }
 }
 
+TEST(tsdf_near_views_fill_coarse_blocks)
+{
+    // A far view makes the voxels 2 wide, but only sees a small part of the plane. A near one, with pixels 0.1 wide,
+    // sees the rest. Coarse blocks reach past the far view's part, and mustn't have holes there.
+    // At the top of those cells, 2 units up, the near view only reaches 16 units out. So only check up to 12.
+    const Surface plane = planeSurface(Vec3d(0, 0, 0.07), Vec3d(0, 0, 1));
+    const std::vector<DepthMap> views{renderMap(lookAt(Vec3d(0, 0, 10), Vec3d(0, 0, 0), 400, 400, 100), plane),
+                                      renderMap(lookAt(Vec3d(0, 0, 100), Vec3d(0, 0, 0), 6, 6, 100), plane)};
+    TsdfGrid3D grid = fuse(views);
+    CHECK(grid.cellWidth(Vec3d(0, 0, 0)) == 2.0 && grid.cellWidth(Vec3d(11.9, 0, 0)) == 2.0);
+    grid.synchronize();
+    const TriMesh mesh = grid.extractSurface();
+    size_t open = 0;
+    for (const EdgePosition &e : openEdges(mesh)) open += std::max({std::abs(e[0][0]), std::abs(e[0][1]), std::abs(e[1][0]), std::abs(e[1][1])}) < 12;
+    CHECK(open == 0);
+    for (double x = -11.5; x < 11.5; x += 1.7) {
+        for (double y = -11.5; y < 11.5; y += 1.9) CHECK(crossings(mesh, Vec3d(x + 0.013, y + 0.0071, 50), Vec3d(0, 0, -1), true) == 1);
+    }
+}
+
 TEST(tsdf_slanted_views_have_no_holes)
 {
     for (const double degrees : {0.0, 45.0, 75.0, 81.0}) {

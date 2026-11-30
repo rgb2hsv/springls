@@ -196,9 +196,10 @@ void TsdfGrid3D::integrate(const DepthMap &map)
                     // The distance along the ray, then perpendicular to the surface.
                     const double distance = (sample->depth - z) * Vec3d(x, y, 1).norm() * sample->cosine;
                     if (distance > kFront * h || distance < -kBack * h) continue;
-                    const double size = std::min(1.0, 2 * sample->footprint / h);
                     const double rear = std::min(1.0, kBack + distance / h);  // from 1 at -2 h to 0 at -3 h
-                    const double weight = sample->cosine * sample->edge * size * size * rear;
+                    // Don't reduce this for views with small pixels compared with h. They're the most accurate, and
+                    // in coarse blocks that only they see, the total would be too small and leave holes.
+                    const double weight = sample->cosine * sample->edge * rear;
                     if (!(static_cast<float>(weight) > 0)) continue;
 
                     if (block.weight.empty()) {

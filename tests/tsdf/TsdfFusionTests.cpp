@@ -252,7 +252,7 @@ TEST(tsdf_fuses_noisy_layers)
 
 TEST(tsdf_uses_band_and_weights)
 {
-    // Cells are 0.25 wide, and the footprint is 0.1, so a view's weight is (2 * 0.1 / 0.25)^2 = 0.64.
+    // Cells are 0.25 wide, and the footprint is 0.1. The view faces the surface, so its weight is 1.
     const auto at = [](double z, double plane) {
         const TsdfGrid3D grid = fuse({renderMap(telephoto(1000), planeSurface(Vec3d(0, 0, plane), Vec3d(0, 0, 1)))});
         for (const auto &block : grid.blocks()) CHECK(block.h == 0.25);
@@ -262,8 +262,8 @@ TEST(tsdf_uses_band_and_weights)
         double z, plane, weight;
     };
     // Distances are z - plane: just inside and outside 4 h, then in front, behind, and either side of -2 h and -3 h.
-    for (const Case &c : {Case{1, 0.01, 0.64}, Case{1, -0.01, 0}, Case{0.5, 0.1, 0.64}, Case{-0.25, 0.1, 0.64}, Case{-0.5, -0.01, 0.64},
-                          Case{-0.5, 0.05, 0.64 * 0.8}, Case{-0.5, 0.125, 0.64 * 0.5}, Case{-0.75, -0.025, 0.64 * 0.1}, Case{-0.75, 0.01, 0}}) {
+    for (const Case &c : {Case{1, 0.01, 1}, Case{1, -0.01, 0}, Case{0.5, 0.1, 1}, Case{-0.25, 0.1, 1}, Case{-0.5, -0.01, 1},
+                          Case{-0.5, 0.05, 0.8}, Case{-0.5, 0.125, 0.5}, Case{-0.75, -0.025, 0.1}, Case{-0.75, 0.01, 0}}) {
         const Value value = at(c.z, c.plane);
         CHECK_NEAR(value.weight, c.weight, 1e-3);
         if (c.weight > 0) {
@@ -284,7 +284,7 @@ TEST(tsdf_uses_band_and_weights)
                 const Value value = valueAt(grid, Vec3d(x, 0, z));
                 CHECK(value.found);
                 CHECK_NEAR(value.distance, d, 2e-3);
-                CHECK_NEAR(value.weight, 0.64 * std::cos(degrees * kDegree), 0.01);
+                CHECK_NEAR(value.weight, std::cos(degrees * kDegree), 0.01);
                 checked++;
             }
         }
@@ -292,13 +292,14 @@ TEST(tsdf_uses_band_and_weights)
     }
     CHECK(fuse({renderMap(telephoto(1000, 120), planeSurface(Vec3d(0, 0, 0), tilted(79)))}).updatedBlocks() > 0);
 
-    // Two views. The nearer one has a footprint of 0.05, so its weight is 0.16.
+    // Two views. The nearer one has pixels half as wide, which doesn't change its weight. One view's surface is 60
+    // degrees from facing it, so its weight is 0.5.
     const TsdfGrid3D both = fuse({renderMap(telephoto(1000), planeSurface(Vec3d(0, 0, 0), Vec3d(0, 0, 1))),
-                                  renderMap(telephoto(500), planeSurface(Vec3d(0, 0, 0.1), Vec3d(0, 0, 1)))});
+                                  renderMap(telephoto(500, 120), planeSurface(Vec3d(0, 0, 0.1), tilted(60)))});
     for (const double z : {-0.25, 0.0, 0.25, 0.5}) {
         const Value value = valueAt(both, Vec3d(0, 0, z));
-        CHECK_NEAR(value.weight, 0.8, 1e-3);
-        CHECK_NEAR(value.distance, (0.64 * z + 0.16 * (z - 0.1)) / 0.8, 1e-3);
+        CHECK_NEAR(value.weight, 1.5, 2e-3);
+        CHECK_NEAR(value.distance, (z + 0.5 * 0.5 * (z - 0.1)) / 1.5, 2e-3);
     }
     // Nothing is stored in blocks that no view updates.
     size_t withData = 0;

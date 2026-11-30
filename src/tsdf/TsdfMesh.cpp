@@ -184,17 +184,15 @@ Result buildTsdfMesh(const std::vector<DepthCamera> &cameras, const LoadDepth &l
         }
         groupSize.push_back(values.empty() ? 0 : lowerMedian(values));
     }
-    std::vector<uint8_t> fails;
+    std::vector<size_t> regionSmall;
     for (const MeshletRegion &region : levels.regions) {
         size_t small = 0;
         for (uint32_t t : region.triangles) {
             const size_t i = triangleOf(region, t);
             small += pixels(i, footprints.farthest[i]) < settings.minTriangleArea;
         }
-        fails.push_back(100 * small > region.triangles.size());
+        regionSmall.push_back(small);
     }
-    const CutValues cut = cutValues(levels, groupSize, fails);
-    report.groupsLowered = cut.lowered;
     // The median area of the marked triangles that each view sees.
     const auto viewMedians = [&](const std::vector<uint8_t> &marked) {
         std::vector<double> medians(views);
@@ -214,13 +212,16 @@ Result buildTsdfMesh(const std::vector<DepthCamera> &cameras, const LoadDepth &l
         return lowerMedian(medians);
     };
     std::vector<uint8_t> marked;
-    const CutChoice choice = chooseCut(levels, cut, settings.triangleArea, settings.maxTriangles, [&](const std::vector<int> &regions) {
-        marked.assign(corners.size(), 0);
-        for (int r : regions) {
-            for (uint32_t t : levels.regions[r].triangles) marked[triangleOf(levels.regions[r], t)] = 1;
-        }
-        return overall(viewMedians(marked));
-    });
+    constexpr double kMaxSmallShare = 0.01;
+    const CutChoice choice = chooseCutWithMinimum(levels, groupSize, regionSmall, kMaxSmallShare, settings.triangleArea, settings.maxTriangles,
+                                                  [&](const std::vector<int> &regions) {
+                                                      marked.assign(corners.size(), 0);
+                                                      for (int r : regions) {
+                                                          for (uint32_t t : levels.regions[r].triangles) marked[triangleOf(levels.regions[r], t)] = 1;
+                                                      }
+                                                      return overall(viewMedians(marked));
+                                                  },
+                                                  report.groupsLowered);
     report.chosenSize = choice.size;
     report.wantedSize = choice.wantedSize;
 

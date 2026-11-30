@@ -202,12 +202,20 @@ target_link_libraries(springls_intrinsic PUBLIC springls)
 target_link_libraries(springls_intrinsic PRIVATE argparse)
 target_compile_definitions(springls_intrinsic PRIVATE SPRINGLS_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 
+# tsdf-metasphere's depth maps, measurements and images (without a window), which its tests use too.
+add_library(springls_tsdf_example STATIC ${CMAKE_CURRENT_SOURCE_DIR}/apps/tsdf-metasphere/SyntheticDepth.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/apps/tsdf-metasphere/Evaluate.cpp ${CMAKE_CURRENT_SOURCE_DIR}/apps/tsdf-metasphere/Output.cpp)
+# stb_image_write (header only, from nanovg) writes the PNG images.
+target_include_directories(springls_tsdf_example PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/nanovg/src/thirdParty)
+target_include_directories(springls_tsdf_example PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/apps)
+target_link_libraries(springls_tsdf_example PUBLIC springls springls_tsdf)
+
 # Unit tests: every tests/*.cpp is part of the springls-tests executable (a tiny CHECK/TEST harness).
 if(SPRINGLS_BUILD_TESTS)
 	enable_testing()
 	file(GLOB SPRINGLS_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp)
 	add_executable(springls-tests ${SPRINGLS_TEST_SOURCES})
-	target_link_libraries(springls-tests PRIVATE springls springls_toybox springls_intrinsic)
+	target_link_libraries(springls-tests PRIVATE springls springls_toybox springls_intrinsic springls_tsdf_example)
 	# Tests that compare with the captured baselines (build/baseline*) or read the README find them here.
 	target_compile_definitions(springls-tests PRIVATE SPRINGLS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 	add_test(NAME springls-tests COMMAND springls-tests)
@@ -318,6 +326,11 @@ if(SPRINGLS_BUILD_GUI)
 	add_executable(lod-charts ${TOYBOX_DIR}/lod-charts/main.cpp)
 	target_link_libraries(lod-charts PRIVATE springls_toybox_gui argparse)
 endif()
+
+# tsdf-metasphere: reconstructs the metasphere from synthetic depth maps (without a window).
+add_executable(tsdf-metasphere ${CMAKE_CURRENT_SOURCE_DIR}/apps/tsdf-metasphere/main.cpp)
+target_link_libraries(tsdf-metasphere PRIVATE springls_tsdf_example argparse)
+target_compile_definitions(tsdf-metasphere PRIVATE SPRINGLS_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 
 add_executable(intrinsic-springls ${CMAKE_CURRENT_SOURCE_DIR}/apps/intrinsic-springls/main.cpp)
 target_link_libraries(intrinsic-springls PRIVATE springls_intrinsic)

@@ -17,7 +17,7 @@ struct CutValues {
 };
 
 // groupSize is the median size of the triangles in each group's replacement, or 0 without any. A region that fails
-// has too many triangles that are too small. It's never used if there's a level above it.
+// is never used if there's a level above it.
 CutValues cutValues(const MeshletLevels &levels, const std::vector<double> &groupSize, const std::vector<uint8_t> &regionFails);
 
 // The regions used at a threshold, in order.
@@ -36,4 +36,12 @@ struct CutChoice {
 // std::runtime_error if nothing has a size, or nothing fits.
 CutChoice chooseCut(const MeshletLevels &levels, const CutValues &values, double target, size_t maxTriangles,
                     const std::function<double(const std::vector<int> &regions)> &overallSize);
+
+// The same, with at most maxSmallShare of the triangles too small, where possible. regionSmall is how many are in
+// each region. It only makes regions coarser while there are too many in the whole mesh, worst first. A limit on each
+// region would be passed by a single triangle in a small one, and making that coarser also affects its neighbours.
+// `lowered` is how many groups' values this changed.
+CutChoice chooseCutWithMinimum(const MeshletLevels &levels, const std::vector<double> &groupSize, const std::vector<size_t> &regionSmall,
+                               double maxSmallShare, double target, size_t maxTriangles,
+                               const std::function<double(const std::vector<int> &regions)> &overallSize, size_t &lowered);
 }  // namespace springls::tsdf

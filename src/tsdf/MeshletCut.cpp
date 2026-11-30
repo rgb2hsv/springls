@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace springls::tsdf
 {
@@ -102,5 +103,37 @@ CutChoice chooseCut(const MeshletLevels &levels, const CutValues &values, double
     }
     best.wantedSize = wantedSize;
     return best;
+}
+
+CutChoice chooseCutWithMinimum(const MeshletLevels &levels, const std::vector<double> &groupSize, const std::vector<size_t> &regionSmall,
+                               double maxSmallShare, double target, size_t maxTriangles,
+                               const std::function<double(const std::vector<int> &regions)> &overallSize, size_t &lowered)
+{
+    std::vector<uint8_t> fails(levels.regions.size(), 0);
+    while (true) {
+        const CutValues values = cutValues(levels, groupSize, fails);
+        lowered = values.lowered;
+        CutChoice cut = chooseCut(levels, values, target, maxTriangles, overallSize);
+
+        // How many more small triangles there are than allowed, in the mesh and in each region.
+        const auto excessOf = [&](size_t small, size_t triangles) { return static_cast<double>(small) - maxSmallShare * static_cast<double>(triangles); };
+        size_t small = 0;
+        std::vector<std::pair<double, int>> worst;
+        for (int r : cut.regions) {
+            small += regionSmall[r];
+            const double excess = excessOf(regionSmall[r], levels.regions[r].triangles.size());
+            if (excess > 0 && levels.regions[r].replacedBy != kNoGroup) worst.emplace_back(-excess, r);
+        }
+        double total = excessOf(small, cut.triangles);
+        // Nothing's over the limit, or only regions at the top are. The tolerance is for rounding.
+        if (total <= 1e-9 * static_cast<double>(cut.triangles) || worst.empty()) return cut;
+        // Make enough of the worst regions coarser to make up the difference. Their replacements and neighbours
+        // change too, so check again. Each time, at least one more region can't be used, so this finishes.
+        std::sort(worst.begin(), worst.end());
+        for (size_t i = 0; i < worst.size() && total > 0; i++) {
+            total += worst[i].first;
+            fails[worst[i].second] = 1;
+        }
+    }
 }
 }  // namespace springls::tsdf

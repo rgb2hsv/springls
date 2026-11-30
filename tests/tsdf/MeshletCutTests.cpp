@@ -261,3 +261,40 @@ TEST(cut_choice_fits_limit)
     }
     CHECK(threw);
 }
+
+TEST(cut_minimum_applies_to_whole_mesh)
+{
+    // Two separate pairs of 1,000-triangle regions, A (0, 1) and B (3, 4). Each pair is replaced by one region of 400
+    // (2 and 5), then they're both replaced by region 6. Sizes go up by level, and the target is for the base.
+    MeshletLevels levels = regionsOf({{0, 1000}, {0, 1000}, {1, 400}, {0, 1000}, {0, 1000}, {1, 400}, {2, 200}});
+    addGroup(levels, {0, 1}, {2});
+    addGroup(levels, {3, 4}, {5});
+    addGroup(levels, {2, 5}, {6});
+    const std::vector<double> sizes{5, 6, 12};
+    const auto size = [&](const std::vector<int> &regions) {
+        double triangles = 0;
+        for (int r : regions) triangles += static_cast<double>(levels.regions[r].triangles.size());
+        return 12000 / triangles;  // 3 for the whole base
+    };
+    size_t lowered = 99;
+    // 30 of region 0's are small. That's 3% of it, but only 0.75% of the mesh, so nothing changes.
+    CutChoice cut = chooseCutWithMinimum(levels, sizes, {30, 0, 0, 0, 0, 0, 0}, 0.01, 3, 0, size, lowered);
+    CHECK(cut.regions == (std::vector<int>{0, 1, 3, 4}) && lowered == 0);
+    // Exactly 1% is allowed.
+    cut = chooseCutWithMinimum(levels, sizes, {30, 0, 0, 10, 0, 0, 0}, 0.01, 3, 0, size, lowered);
+    CHECK(cut.regions == (std::vector<int>{0, 1, 3, 4}) && lowered == 0);
+    // Over it, only the worst region's group changes. B has some small ones too, but keeps its level.
+    cut = chooseCutWithMinimum(levels, sizes, {60, 0, 0, 15, 0, 0, 0}, 0.01, 3, 0, size, lowered);
+    CHECK(cut.regions == (std::vector<int>{2, 3, 4}) && lowered == 1);
+    // If that still isn't enough, more change.
+    cut = chooseCutWithMinimum(levels, sizes, {60, 0, 0, 50, 0, 0, 0}, 0.01, 3, 0, size, lowered);
+    CHECK(cut.regions == (std::vector<int>{2, 5}) && lowered == 2);
+    cut = chooseCutWithMinimum(levels, sizes, {60, 0, 30, 0, 0, 0, 0}, 0.01, 3, 0, size, lowered);
+    CHECK(cut.regions == std::vector<int>{6});
+    // It stops if the top level has too many as well.
+    cut = chooseCutWithMinimum(levels, sizes, {60, 0, 30, 0, 0, 0, 50}, 0.01, 3, 0, size, lowered);
+    CHECK(cut.regions == std::vector<int>{6});
+    // The triangle limit still applies.
+    cut = chooseCutWithMinimum(levels, sizes, std::vector<size_t>(7, 0), 0.01, 3, 1000, size, lowered);
+    CHECK(cut.triangles <= 1000 && cut.wantedSize == 3);
+}
