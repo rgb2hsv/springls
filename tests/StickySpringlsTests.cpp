@@ -3,6 +3,7 @@
 
 #include <lod/MeshCheck3D.hpp>
 #include <spatial/SpringlHashGrid3D.hpp>
+#include <springl/IsoCoverage3D.hpp>
 #include <springl/StickySpringls3D.hpp>
 
 #include <algorithm>
@@ -110,12 +111,12 @@ TEST(StickySpringlsBeyondToleranceStayApart)
 TEST(StickySpringlsSkipsMisorientedNeighbors)
 {
     // A springl wound the wrong way meets its neighbors along parallel, not opposite, edges. The hole it leaves in the
-    // welded cube is covered by that springl, so it gets an overlap patch: four open edges around the hole, four on
-    // the springl, four on the patch.
+    // welded cube is covered by that springl, so it is not filled: four open edges around the hole and four on the
+    // springl.
     const StickySpringls s = StitchSpringls(CubeSpringls(0.9f, 5));
     CHECK(s.stitchedPairs == 44);
-    CHECK(s.holesFound == 1 && s.holesFilledOverlap == 1);
-    CHECK(s.openEdges.size() == 12);
+    CHECK(s.holesFound == 1 && s.holesFilled == 0 && s.holesLeftOpen == 1);
+    CHECK(s.openEdges.size() == 8);
     for (int k = 0; k < 4; k++) CHECK(s.edgePartner[5 * 4 + k] == -1);  // springl 5's edges
     CHECK(s.closedRegions() == 0);
 }
@@ -132,7 +133,6 @@ TEST(StickySpringlsNeedsMinOverlap)
         m.updateNormals();
         StickyOptions options;
         options.minOverlap = minOverlap;
-        options.snapFirst = false;  // the welding threshold alone
         return StitchSpringls(m, options).stitchedPairs;
     };
     // Half the edge.
@@ -225,7 +225,6 @@ TEST(StickySpringlsSnapClosesTJunctions)
     AddQuad(m, {Vec3(2, 1, 0), Vec3(3, 1, 0), Vec3(3, 2, 0), Vec3(2, 2, 0)}, 0.95f);
     m.updateNormals();
     StickyOptions options;
-    options.snapFirst = false;   // step 7: snapping after welding
     options.zipperOpenEdges = false;
     options.minOverlap = 0.99f;  // A welds to neither (B1 and B2 still weld to each other along y = 1)
     const StickySpringls s = StitchSpringls(m, options);
@@ -273,7 +272,6 @@ TEST(StickySpringlsSnapCornersMeet)
     AddQuad(m, {Vec3(0, 1.05f, 0), Vec3(1, 1.05f, 0), Vec3(1, 2.05f, 0), Vec3(0, 2.05f, 0)}, 1.0f);
     m.updateNormals();
     StickyOptions options;
-    options.snapFirst = false;   // step 7: snapping after welding
     options.minOverlap = 1.01f;  // no welds
     const StickySpringls s = StitchSpringls(m, options);
     CHECK(s.stitchedPairs == 0);
@@ -356,12 +354,12 @@ TEST(StickySpringlsFillPlanarHoles)
     // grid's outer border (16 edges) stays open and the grid is one region.
     const StickySpringls one = StitchSpringls(QuadGrid(4, 4, 0.95f, [](int i, int j) { return i == 1 && j == 2; }));
     CHECK(one.holesFound == 1);
-    CHECK(one.holesFilledDelaunay == 1);
+    CHECK(one.holesFilled == 1);
     CHECK(one.openEdges.size() == 16);
     CHECK(one.regionClosed.size() == 1);
     // A missing 2 x 2 block in a 6 x 6 grid: large enough for interior points (relaxed toward a centroidal layout).
     const StickySpringls block = StitchSpringls(QuadGrid(6, 6, 0.95f, [](int i, int j) { return i >= 2 && i <= 3 && j >= 2 && j <= 3; }));
-    CHECK(block.holesFilledDelaunay == 1);
+    CHECK(block.holesFilled == 1);
     CHECK(block.openEdges.size() == 24);
     CHECK(block.holeTriangles > 6);  // more than the 6 of the boundary polygon alone: interior points
     for (const auto &t : block.triangles) {
@@ -374,28 +372,23 @@ TEST(StickySpringlsFillPlanarHoles)
     CHECK(StitchSpringls(QuadGrid(4, 4, 0.95f, [](int i, int j) { return i == 1 && j == 2; }), off).openEdges.size() == 20);
 }
 
-TEST(StickySpringlsFillCurvedHoleByDilation)
+TEST(StickySpringlsFillsHolesBehindTheOtherConstellation)
 {
-    // The cube without the three quads around the corner (2, 2, 2): a six-edge zig-zag hole far from planar, closed
-    // by dilating the surrounding region with an advancing front, so the cube is watertight again.
-    Manifold3D cube = CubeSpringls(0.9f);
-    Manifold3D m;
-    m.elementType = ElementType::Quad;
-    for (size_t n = 0; n < cube.springlCount(); n++) {
-        bool atCorner = false;
-        for (int k = 0; k < 4; k++) atCorner = atCorner || (cube.springl(n)[k] - Vec3(2, 2, 2)).norm() < 0.2f;
-        if (atCorner) continue;
-        AddQuad(m, {cube.springl(n)[0], cube.springl(n)[1], cube.springl(n)[2], cube.springl(n)[3]}, 1.0f);
-        m.springlParticles.back() = cube.springlParticles[n];
+    // A grid with a quad missing in one constellation, and the whole grid again in the other just above it: they cover
+    // each other by design, so the hole is not covered, and is filled like any other.
+    Manifold3D m = QuadGrid(4, 4, 0.95f, [](int i, int j) { return i == 1 && j == 2; });
+    m.springlConstellations.assign(m.springlCount(), 0);
+    for (int j = 0; j < 4; j++) {
+        for (int i = 0; i < 4; i++) {
+            const float x = static_cast<float>(i), y = static_cast<float>(j);
+            AddQuad(m, {Vec3(x, y, 0.1f), Vec3(x + 1, y, 0.1f), Vec3(x + 1, y + 1, 0.1f), Vec3(x, y + 1, 0.1f)}, 0.95f);
+            m.springlConstellations.push_back(1);
+        }
     }
     m.updateNormals();
-    CHECK(m.springlCount() == 21);
     const StickySpringls s = StitchSpringls(m);
     CHECK(s.holesFound == 1);
-    CHECK(s.holesFilledFront == 1);
-    CHECK(s.openEdges.empty());
-    CHECK(Watertight(s));
-    CHECK(s.regionClosed.size() == 1 && s.regionClosed[0]);
+    CHECK(s.holesFilled == 1);
 }
 
 // Vertexes whose triangles form more than one fan (triangles joined through a shared edge at the vertex).
@@ -422,6 +415,44 @@ size_t PinchedVertexes(const StickySpringls &s)
         pinched += reached.size() < around[v].size() ? 1 : 0;
     }
     return pinched;
+}
+
+TEST(StickySpringlsPatchesCurvedHole)
+{
+    // The cube without the three quads around the corner (2, 2, 2): a six-edge zig-zag hole far from planar, so it is
+    // left open, and with an iso-surface (the cube's own quads) patched, sharing no vertex with the mesh.
+    Manifold3D cube = CubeSpringls(0.9f);
+    Manifold3D m;
+    m.elementType = ElementType::Quad;
+    for (size_t n = 0; n < cube.springlCount(); n++) {
+        bool atCorner = false;
+        for (int k = 0; k < 4; k++) atCorner = atCorner || (cube.springl(n)[k] - Vec3(2, 2, 2)).norm() < 0.2f;
+        if (atCorner) continue;
+        AddQuad(m, {cube.springl(n)[0], cube.springl(n)[1], cube.springl(n)[2], cube.springl(n)[3]}, 1.0f);
+        m.springlParticles.back() = cube.springlParticles[n];
+    }
+    m.updateNormals();
+    CHECK(m.springlCount() == 21);
+    const StickySpringls s = StitchSpringls(m);
+    CHECK(s.holesFound == 1);
+    CHECK(s.holesFilled == 0 && s.holesLeftOpen == 1);
+    CHECK(s.openEdges.size() == 6);
+    CHECK(s.exposedAfter < 0.0);
+    const Manifold3D whole = CubeSpringls(1.0f);
+    m.isoSurface.type = ElementType::Quad;
+    for (uint32_t c = 0; c < whole.springlVertexes.size(); c++) {
+        m.isoSurface.vertexes.push_back(whole.springlVertexes[c]);
+        m.isoSurface.indexes.push_back(c);
+    }
+    m.isoSurface.updateVertexNormals();
+    const StickySpringls patched = StitchSpringls(m);
+    CHECK(patched.holesFilled == 0);
+    CHECK(patched.exposedFilled > 0.05);
+    CHECK_NEAR(patched.exposedAfter, 0.0, 1e-9);
+    CHECK(patched.isoPatches > 0);
+    CHECK(patched.triangles.size() == s.triangles.size() + patched.isoPatchTriangles);
+    CHECK(patched.vertexes.size() > s.vertexes.size());
+    CHECK(PinchedVertexes(patched) == 0);
 }
 
 TEST(StickySpringlsZipperLeavesNoPinch)
@@ -456,7 +487,7 @@ TEST(StickySpringlsUncleanHoleWhereverTracingStarts)
     // A ring of eight 6 x 6 quads around a hole, and in it a triangle springl hanging from the hole's lower edge by one
     // corner (a zipper split joins them there): the hole's loop passes that vertex twice. With the triangle first, its
     // corner is the lowest vertex, where tracing starts; with it last, tracing starts elsewhere. Both are one unclean
-    // hole, covered by an overlap patch, and leave no pinch.
+    // hole, left open, and leave no pinch.
     for (const bool islandFirst : {true, false}) {
         Manifold3D m;
         const auto island = [&]() {
@@ -481,10 +512,117 @@ TEST(StickySpringlsUncleanHoleWhereverTracingStarts)
         CHECK(s.zipperSplits == 1);
         CHECK(s.holesFound == 1);
         CHECK(s.holesUnclean == 1);
-        CHECK(s.holesFilledOverlap == 1);
-        CHECK(s.holesFilledDelaunay + s.holesFilledFront == 0);
+        CHECK(s.holesFilled == 0 && s.holesLeftOpen == 1);
         CHECK(PinchedVertexes(s) == 0);
     }
+}
+
+// A flat iso-surface on z = 0 facing +z: quads of about half a unit over [0, w] x [0, h].
+SurfaceMesh3D FlatIso(float w, float h)
+{
+    SurfaceMesh3D iso;
+    iso.type = ElementType::Quad;
+    const int nx = static_cast<int>(std::ceil(2.0f * w)), ny = static_cast<int>(std::ceil(2.0f * h));
+    for (int j = 0; j <= ny; j++) {
+        for (int i = 0; i <= nx; i++) iso.vertexes.push_back(Vec3(w * static_cast<float>(i) / static_cast<float>(nx), h * static_cast<float>(j) / static_cast<float>(ny), 0));
+    }
+    for (int j = 0; j < ny; j++) {
+        for (int i = 0; i < nx; i++) {
+            const uint32_t a = static_cast<uint32_t>(j * (nx + 1) + i), row = static_cast<uint32_t>(nx + 1);
+            for (uint32_t v : {a, a + 1, a + 1 + row, a + row}) iso.indexes.push_back(v);
+        }
+    }
+    iso.updateVertexNormals();
+    return iso;
+}
+
+// No directed edge used twice, no pinched vertex, and every triangle facing +z.
+bool SoundFlatMesh(const StickySpringls &s)
+{
+    std::map<std::pair<uint32_t, uint32_t>, int> directed;
+    for (const auto &t : s.triangles) {
+        for (int k = 0; k < 3; k++) {
+            if (++directed[{t[k], t[(k + 1) % 3]}] > 1) return false;
+        }
+        if ((s.vertexes[t[1]] - s.vertexes[t[0]]).cross(s.vertexes[t[2]] - s.vertexes[t[0]]).z() <= 0.0f) return false;
+    }
+    return PinchedVertexes(s) == 0;
+}
+
+TEST(StickySpringlsPatchesGapWithoutLoop)
+{
+    // Quads 1.5 apart: past the reach of welding and snapping, with no loop of open edges around the gap between them.
+    // It stays exposed without patches. One patch covers it, sharing no vertex with the mesh, and belongs to the larger
+    // region beside it: the two welded quads, whichever side they are on.
+    for (const bool largerLeft : {true, false}) {
+        Manifold3D m;
+        const auto quad = [&](float x0, float x1) { AddQuad(m, {Vec3(x0, 0, 0), Vec3(x1, 0, 0), Vec3(x1, 10, 0), Vec3(x0, 10, 0)}, 1.0f); };
+        if (largerLeft) {
+            quad(0.0f, 5.0f);
+            quad(5.0f, 10.2f);
+            quad(11.7f, 21.5f);
+        } else {
+            quad(0.0f, 10.2f);
+            quad(11.7f, 16.0f);
+            quad(16.0f, 21.5f);
+        }
+        m.updateNormals();
+        m.isoSurface = FlatIso(21.5f, 10.0f);
+        StickyOptions options;
+        options.isoPatches = false;
+        const StickySpringls apart = StitchSpringls(m, options);
+        CHECK(apart.holesFound == 0);
+        CHECK_NEAR(apart.exposedAfter, 1.5 / 21.5, 0.02);
+        CHECK(apart.exposedSpots == 1);
+        CHECK(apart.regionClosed.size() == 2);
+        const StickySpringls s = StitchSpringls(m);
+        CHECK_NEAR(s.exposedAfter, 0.0, 1e-9);
+        CHECK(s.isoPatches == 1);
+        CHECK(s.triangles.size() == apart.triangles.size() + s.isoPatchTriangles);
+        CHECK(s.regionClosed.size() == 2);
+        CHECK(SoundFlatMesh(s));
+        for (size_t t = apart.triangles.size(); t < s.triangles.size(); t++) CHECK(s.springlRegion[s.triangleSpringl[t]] == s.springlRegion[1]);
+        CHECK(s.springlRegion[1] == s.springlRegion[largerLeft ? 0 : 2]);
+    }
+}
+
+TEST(StickySpringlsPatchesOnlyExposedSurface)
+{
+    // A quad larger than the iso-surface: its edges are open, but nothing is exposed, so nothing is patched.
+    Manifold3D m;
+    AddQuad(m, {Vec3(-1, -1, 0), Vec3(5, -1, 0), Vec3(5, 5, 0), Vec3(-1, 5, 0)}, 1.0f);
+    m.updateNormals();
+    m.isoSurface = FlatIso(4.0f, 4.0f);
+    const StickySpringls s = StitchSpringls(m);
+    CHECK_NEAR(s.exposedBefore, 0.0, 1e-9);
+    CHECK_NEAR(s.exposedAfter, 0.0, 1e-9);
+    CHECK(s.isoPatches == 0);
+    CHECK(s.triangles.size() == 2);
+    // Without an iso-surface nothing is measured.
+    m.isoSurface.clear();
+    CHECK(StitchSpringls(m).exposedAfter < 0.0);
+}
+
+TEST(StickySpringlsIsoPatchesLeaveNothingExposed)
+{
+    // A ring of eight 6 x 6 quads with a quad floating free in its hole: the hole's loop is covered at its middle by
+    // the island, so it is not filled. The iso-surface patch leaves nothing exposed (measured again here, more finely)
+    // and adds no topology break.
+    Manifold3D m = QuadGrid(3, 3, 1.0f, [](int i, int j) { return i == 1 && j == 1; });
+    for (Vec3 &p : m.springlVertexes) p *= 6.0f;
+    for (Vec3 &p : m.springlParticles) p *= 6.0f;
+    AddQuad(m, {Vec3(8, 8, 0), Vec3(10, 8, 0), Vec3(10, 10, 0), Vec3(8, 10, 0)}, 1.0f);
+    m.updateNormals();
+    m.isoSurface = FlatIso(18.0f, 18.0f);
+    const StickySpringls s = StitchSpringls(m);
+    CHECK(s.holesFilled == 0 && s.holesLeftOpen == 1);
+    CHECK_NEAR(s.exposedFilled, 32.0 / 324.0, 0.01);
+    CHECK(s.isoPatches == 1);
+    CHECK_NEAR(s.exposedAfter, 0.0, 1e-9);
+    CHECK(SoundFlatMesh(s));
+    const IsoCoverage3D fine(m.isoSurface, 0.07f, 1.0f);
+    CHECK(fine.exposed(s.vertexes, s.triangles, [](uint32_t) { return true; }, fine.all()).empty());
+    for (uint32_t n : s.triangleSpringl) CHECK(n < m.springlCount() && s.springlRegion[n] >= 0);
 }
 
 TEST(StickySpringlsSnapNeverFolds)
@@ -496,9 +634,7 @@ TEST(StickySpringlsSnapNeverFolds)
     AddQuad(m, {Vec3(0.4f, -5, 0), Vec3(2.4f, -5, 0), Vec3(2.4f, 7, 0), Vec3(0.4f, 7, 0)}, 1.0f);
     AddQuad(m, {Vec3(1.9f, 0.5f, 0), Vec3(1.95f, 0.5f, 0), Vec3(1.95f, 1.5f, 0), Vec3(1.9f, 1.5f, 0)}, 1.0f);
     m.updateNormals();
-    StickyOptions afterWelding;
-    afterWelding.snapFirst = false;  // step 7: snapping after welding
-    const StickySpringls s = StitchSpringls(m, afterWelding);
+    const StickySpringls s = StitchSpringls(m);
     CHECK(s.stitchedPairs == 0);
     CHECK(s.snapsUndone == 2);
     CHECK(s.snappedVertexes == 0);
@@ -513,61 +649,11 @@ TEST(StickySpringlsSnapNeverFolds)
     AddQuad(wide, {Vec3(0.4f, -5, 0), Vec3(2.4f, -5, 0), Vec3(2.4f, 7, 0), Vec3(0.4f, 7, 0)}, 1.0f);
     AddQuad(wide, {Vec3(1.6f, 0.5f, 0), Vec3(1.95f, 0.5f, 0), Vec3(1.95f, 1.5f, 0), Vec3(1.6f, 1.5f, 0)}, 1.0f);
     wide.updateNormals();
-    const StickySpringls w = StitchSpringls(wide, afterWelding);
+    const StickySpringls w = StitchSpringls(wide);
     CHECK(w.snapsShortened == 2);
     CHECK(w.snapsUndone == 0);
     CHECK_NEAR(w.vertexes[w.cornerVertex[4]].x(), 1.8, 1e-4);
     CHECK_NEAR(w.vertexes[w.cornerVertex[7]].x(), 1.8, 1e-4);
-}
-
-TEST(StickySpringlsSnapFirstGathersCorners)
-{
-    // Four quads around (1, 1), each shrunk to 0.9 so their corners sit 0.1 apart: snapping first gathers the four
-    // corners there at (1, 1), and welding then joins every shared edge into one vertex at the middle.
-    Manifold3D m;
-    AddQuad(m, {Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(1, 1, 0), Vec3(0, 1, 0)}, 0.9f);
-    AddQuad(m, {Vec3(1, 0, 0), Vec3(2, 0, 0), Vec3(2, 1, 0), Vec3(1, 1, 0)}, 0.9f);
-    AddQuad(m, {Vec3(1, 1, 0), Vec3(2, 1, 0), Vec3(2, 2, 0), Vec3(1, 2, 0)}, 0.9f);
-    AddQuad(m, {Vec3(0, 1, 0), Vec3(1, 1, 0), Vec3(1, 2, 0), Vec3(0, 2, 0)}, 0.9f);
-    m.updateNormals();
-    StickyOptions options;
-    options.snapFirst = true;
-    const StickySpringls s = StitchSpringls(m, options);
-    CHECK(s.clusteredVertexes >= 4);
-    CHECK(s.stitchedPairs == 4);
-    CHECK(s.regionClosed.size() == 1);
-    const uint32_t middle = s.cornerVertex[2];  // the first quad's (1, 1)
-    CHECK(s.cornerVertex[7] == middle && s.cornerVertex[8] == middle && s.cornerVertex[13] == middle);
-    CHECK((s.vertexes[middle] - Vec3(1, 1, 0)).norm() < 1e-4f);
-}
-
-TEST(StickySpringlsSnapFirstClosesTJunctions)
-{
-    // The T-junction of StickySpringlsSnapClosesTJunctions, snapped before welding (A welds to neither): A's corners
-    // gather with B1's and B2's outer ones, and the corner B1 and B2 share projects onto A's edge, so every vertex
-    // along the seam lies on one line.
-    Manifold3D m;
-    AddQuad(m, {Vec3(0, 0, 0), Vec3(2, 0, 0), Vec3(2, 2, 0), Vec3(0, 2, 0)}, 0.95f);
-    AddQuad(m, {Vec3(2, 0, 0), Vec3(3, 0, 0), Vec3(3, 1, 0), Vec3(2, 1, 0)}, 0.95f);
-    AddQuad(m, {Vec3(2, 1, 0), Vec3(3, 1, 0), Vec3(3, 2, 0), Vec3(2, 2, 0)}, 0.95f);
-    m.updateNormals();
-    StickyOptions options;
-    options.snapFirst = true;
-    options.snapFirstToEdges = true;
-    options.snapOpenEdges = false;  // snapping first alone
-    options.minOverlap = 0.99f;
-    const StickySpringls s = StitchSpringls(m, options);
-    CHECK(s.clusteredVertexes >= 4);
-    CHECK(s.cornersOnEdges >= 1);
-    CHECK(s.snapsUndone == 0);
-    float lo = 1e9f, hi = -1e9f;
-    for (const Vec3 &p : s.vertexes) {
-        if (p.x() > 1.8f && p.x() < 2.2f) {
-            lo = std::min(lo, p.x());
-            hi = std::max(hi, p.x());
-        }
-    }
-    CHECK(hi - lo < 1e-4f);
 }
 
 TEST(StickySpringlsDeduplicateVertexes)
@@ -615,7 +701,6 @@ TEST(StickySpringlsReuseSpringlGrid)
     SpringlHashGrid3D grid;
     grid.update(m.springlParticles, m.springlVertexes, m.springlStart);
     StickyOptions options;
-    options.snapFirst = false;  // snapping first moves the springls, so the index no longer matches them
     const StickySpringls own = StitchSpringls(m, options), reused = StitchSpringls(m, options, &grid);
     CHECK(!own.reusedGrid);
     CHECK(reused.reusedGrid);

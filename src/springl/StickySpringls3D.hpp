@@ -39,14 +39,16 @@
 //     vertex). A split pinches its vertex until the seam zips shut; after step 9, a vertex still in more than one fan
 //     of triangles gets one copy per fan, in the same place (unless avoidFoldsAndOverlaps is off).
 //     Regions, open edges and watertightness are then recomputed from the mesh; edgePartner keeps the welds only.
-//  9. Filling holes (StickyOptions::fillHoles), on the finished mesh: a closed loop of open edges that winds against
-//     the surface around it and that no other triangle covers (the iso-surface shows through it) is filled. Planar
-//     holes get a constrained Delaunay triangulation, with interior points relaxed toward a centroidal Voronoi layout
-//     when the hole is large, joined to the largest neighboring region; other holes are closed by dilating the
-//     neighboring regions with an advancing front, the largest region first. Every filler triangle must face the
-//     surface, be nondegenerate and add no edge the mesh has. Holes touching at a vertex are traced as separate loops; a
-//     hole covered by another region, a loop that still passes a vertex twice, or a hole neither fill could close is
-//     covered by an overlap patch: its own copies of the boundary pushed a little outward, sharing no vertex.
+//  9. Filling holes (StickyOptions::fillHoles), on the finished mesh, in two parts. First, a closed loop of open
+//     edges that winds against the surface around it, that no other triangle of its constellation covers and that is
+//     planar gets a constrained Delaunay triangulation, with interior points relaxed toward a centroidal Voronoi layout
+//     when the hole is large, joined to the largest neighboring region. Every filler triangle must face the surface, be
+//     nondegenerate and add no edge the mesh has. Holes touching at a vertex are traced as separate loops; any other
+//     hole (covered, curved, passing a vertex twice, or with no sound fill) is left open.
+//     Then, with an iso-surface (Manifold3D::isoSurface; isoPatches), whatever still shows of it is patched, whatever
+//     the holes' boundaries look like: it is sampled (IsoCoverage3D), more closely near open edges, and the
+//     iso-surface triangles under exposed samples are copied, sharing no vertex with the mesh. None of the samples is
+//     then exposed. A gap too narrow to hold one can remain, and patches overlap the mesh rather than join it.
 //
 // Each springl edge stitches at most once, no weld gathers two vertexes of one springl and no
 // stitch collapses an edge, so every stitched mesh edge is shared by two springls.
@@ -91,21 +93,16 @@ struct StickyOptions {
     // cut the visible holes by about a quarter to a third; a third pass or a wider reach added nothing measurable.
     int snapPasses = 1;
     float snapReachGrowth = 1.5f;
-    // Snap first, then weld: before any welding, corners of different springls that welding would join and that lie
-    // within snapFirstCornerFraction of their shorter edge of each other gather at their mean (vertex to vertex);
-    // with snapFirstToEdges, clusters then project onto the inside of a neighboring edge running against them (vertex
-    // to edge); no springl may turn over. The welding (steps 1-6) then runs on the snapped springls, and step 7 after
-    // it when snapOpenEdges is set. On enright-3d-springls (quad springls, grid 128, t = 0.75 and 1.5) neither order
-    // beat welding first: snapping first alone left more holes, and with step 7 it was about even, so it is off.
     // Step 8: zipper the seams that line up into shared edges (splitting an edge where another springl's vertex lies
     // on it, merging the far ends of edges running alongside each other), then recompute regions from the mesh.
     bool zipperOpenEdges = true;
-    // Step 9: fill the holes through which the iso-surface shows (Delaunay where planar, else by dilating the
-    // neighboring regions, larger first), then recompute regions from the mesh.
+    // Step 9: fill the planar holes through which the iso-surface shows, then recompute regions from the mesh.
     bool fillHoles = true;
-    bool snapFirst = false;
-    float snapFirstCornerFraction = 0.2f;  // wider gathers more corners but distorts the springls, which then fold
-    bool snapFirstToEdges = false;         // vertex to edge moved most corners and cost welds in every setting tried
+    // With an iso-surface (Manifold3D::isoSurface), step 9 then covers whatever still shows of it, as sampled every
+    // exposureSpacing voxels (seamSpacing near open edges, where slits are narrower), with copies of its own triangles.
+    bool isoPatches = true;
+    float exposureSpacing = 0.25f;
+    float seamSpacing = 0.05f;
     StickyBan ban = StickyBan::Weakest;
 };
 
@@ -138,18 +135,20 @@ struct StickySpringls {
     size_t snapsShortened = 0;   // snaps cut to a half or a quarter so as not to fold over
     size_t snapsUndone = 0;      // snaps undone for folding over even at a quarter
     size_t cornersSnapped = 0;   // vertexes placed where two or more average lines cross (before the fold check)
-    size_t clusteredVertexes = 0;  // vertexes (snapFirst: springl corners) gathered at the mean of a cluster (before the fold check)
-    size_t cornersOnEdges = 0;     // snapFirst: springl corners projected onto a neighboring edge (before the fold check)
-    double snapFirstMs = 0.0;      // snapFirst: the whole time, snapping and welding
+    size_t clusteredVertexes = 0;  // vertexes gathered at the mean of a cluster (before the fold check)
     size_t zipperSplits = 0;       // step 8: edges split at a vertex lying on them
     size_t zipperMerges = 0;       // step 8: vertex pairs merged to zip two edges into one
     size_t holesFound = 0;           // step 9: closed loops of open edges
-    size_t holesFilledDelaunay = 0;  // step 9: planar holes filled by a Delaunay triangulation
-    size_t holesFilledFront = 0;     // step 9: holes filled by dilating their neighboring regions
-    size_t holesFilledOverlap = 0;   // step 9: holes covered by an overlap patch (covered, unclean, or no sound fill)
+    size_t holesFilled = 0;          // step 9: planar holes filled by a Delaunay triangulation
     size_t holesUnclean = 0;         // step 9: holes whose loop passes a vertex twice
-    size_t holesLeftOpen = 0;        // step 9: loops left open (an outline, covered by another region, or no sound fill)
+    size_t holesLeftOpen = 0;        // step 9: holes left open (covered by another region, unclean, curved, or no sound fill)
     size_t holeTriangles = 0;        // step 9: triangles added
+    // Step 9, with an iso-surface: the fraction of it exposed (summed over the constellations, each against the whole
+    // surface) before the step, after the hole fills and at the end; -1 when not measured.
+    double exposedBefore = -1.0, exposedFilled = -1.0, exposedAfter = -1.0;
+    size_t exposedSpots = 0;         // connected exposed spots left by the hole fills
+    size_t isoPatches = 0;           // connected patches of iso-surface triangles
+    size_t isoPatchTriangles = 0;    // their triangles
     size_t pinchesSeparated = 0;     // vertexes left in more than one fan of triangles, given one copy per fan
     bool reusedGrid = false;       // correspondences found through the caller's springl index
     double correspondenceMs = 0.0; // time to index the springls (unless reused) and find the correspondences

@@ -82,7 +82,7 @@ class Renderer
 {
 public:
     static constexpr float kPanelMargin = 30.0f;
-    static constexpr float kHeaderHeight = 197.0f;  // title and 8 lines (the last two: sticky springls)
+    static constexpr float kHeaderHeight = 197.0f;  // title and 8 lines (more, with sticky springls, shrink to fit)
 
     Renderer();
     ~Renderer();

@@ -13,9 +13,14 @@
   edge, which is still one edge. (b) A's triangle is split at v, so each half of A's edge matches one edge of B1
   or B2. (c) The far ends of edges leaving v alongside each other are merged: the seam is shared edges and the
   three springls are one region.
+- docs/sticky-holes.svg: filling and patching holes (step 9). (a) A planar hole: a constrained Delaunay triangulation
+  with interior points relaxed toward a centroidal Voronoi layout. (b) The exposure check on a thin sheet, in cross
+  section: a sample is covered where a triangle facing its way crosses its normal line within the reach, so the far
+  side does not cover the gap. (c) A hole with a piece of mesh in it, which is not filled: the iso-surface triangles
+  under exposed samples are copied over it.
 
-The panels are computed, not drawn by hand: the projections, average lines, crossings, splits and merges follow
-StickySpringls3D.cpp on small planar examples. Colors are the toybox palette, as in the other figures.
+The panels are computed, not drawn by hand: the projections, average lines, crossings, splits, merges, hole
+triangulation, samples and patches follow StickySpringls3D.cpp and IsoCoverage3D.cpp on small examples. Colors are the toybox palette, as in the other figures.
 Run from anywhere: python3 docs/make_sticky_diagrams.py
 """
 import math
@@ -400,7 +405,209 @@ def figure_zipper():
     svg.save("sticky-zipper.svg")
 
 
+# --------------------------------------------------------------------------------------------- holes
+
+def inside_polygon(poly, p):
+    result = False
+    for i, a in enumerate(poly):
+        b = poly[i - 1]
+        if (a[1] > p[1]) != (b[1] > p[1]) and p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]:
+            result = not result
+    return result
+
+
+def segment_distance(p, a, b):
+    ab = sub(b, a)
+    t = max(0.0, min(1.0, dot(sub(p, a), ab) / dot(ab, ab)))
+    return norm(sub(add(a, mul(ab, t)), p))
+
+
+def triangulate_hole(ring, lloyd=4):
+    """The fill of a counterclockwise hole, as FillHoles and TriangulatePolygon: points and triangles."""
+    n = len(ring)
+    edges = [(ring[i], ring[(i + 1) % n]) for i in range(n)]
+    L = sum(norm(sub(b, a)) for a, b in edges) / n
+    gap = lambda q: min(segment_distance(q, a, b) for a, b in edges)
+    pts = list(ring)
+    orient = lambda i, j, k: cross(sub(pts[j], pts[i]), sub(pts[k], pts[i]))
+    if 0.5 * sum(cross(a, b) for a, b in edges) > 2.0 * (math.sqrt(3.0) / 4.0) * L * L:  # interior points, hexagonal
+        lo, hi = [min(q[k] for q in ring) for k in (0, 1)], [max(q[k] for q in ring) for k in (0, 1)]
+        dy, row = L * math.sqrt(3.0) / 2.0, 0
+        y = lo[1] + 0.5 * dy
+        while y < hi[1]:
+            x = lo[0] + (0.5 * L if row % 2 else 0.0)
+            while x < hi[0]:
+                if inside_polygon(ring, (x, y)) and gap((x, y)) >= 0.5 * L:
+                    pts.append((x, y))
+                x += L
+            y, row = y + dy, row + 1
+    # Ear clipping, then each interior point splits the triangle that holds it.
+    left, tris = list(range(n)), []
+    while len(left) > 3:
+        for i in range(len(left)):
+            a, b, c = left[i - 1], left[i], left[(i + 1) % len(left)]
+            if orient(a, b, c) > 1e-14 and not any(
+                    orient(a, b, q) >= 0 and orient(b, c, q) >= 0 and orient(c, a, q) >= 0 for q in left if q not in (a, b, c)):
+                tris.append((a, b, c))
+                left.pop(i)
+                break
+        else:
+            raise ValueError("not a simple polygon")
+    tris.append(tuple(left))
+    for i in range(n, len(pts)):
+        t = next(t for t, (a, b, c) in enumerate(tris) if min(orient(a, b, i), orient(b, c, i), orient(c, a, i)) > 1e-9)
+        a, b, c = tris[t]
+        tris[t] = (a, b, i)
+        tris += [(b, c, i), (c, a, i)]
+
+    def in_circle(a, b, c, d):
+        m = [(pts[q][0] - pts[d][0], pts[q][1] - pts[d][1]) for q in (a, b, c)]
+        return sum(dot(m[i], m[i]) * cross(m[(i + 1) % 3], m[(i + 2) % 3]) for i in range(3)) > 1e-12
+
+    def flip_all():
+        changed = True
+        while changed:
+            changed, across = False, {}
+            for t, tri in enumerate(tris):
+                for k in range(3):
+                    across[(tri[k], tri[(k + 1) % 3])] = (t, tri[(k + 2) % 3])
+            for (x, y), (t1, c) in across.items():
+                if x > y or (y, x) not in across:
+                    continue
+                t2, d = across[(y, x)]
+                if in_circle(x, y, c, d) and orient(x, d, c) > 1e-14 and orient(d, y, c) > 1e-14:
+                    tris[t1], tris[t2], changed = (x, d, c), (d, y, c), True
+                    break
+
+    flip_all()
+    for _ in range(lloyd):  # interior points move to the area-weighted centroid of their triangles
+        moved = {}
+        for i in range(n, len(pts)):
+            total, area = (0.0, 0.0), 0.0
+            for a, b, c in (t for t in tris if i in t):
+                A = 0.5 * orient(a, b, c)
+                total, area = add(total, mul(add(add(pts[a], pts[b]), pts[c]), A / 3.0)), area + A
+            q = mul(total, 1.0 / area)
+            if inside_polygon(ring, q) and gap(q) >= 0.35 * L:
+                moved[i] = q
+        for i, q in moved.items():
+            pts[i] = q
+        assert all(orient(*t) > 1e-14 for t in tris)
+        flip_all()
+    return pts, tris
+
+
+def triangle_samples(a, b, c, spacing):
+    """One sample in the middle of each of S^2 equal triangles, as IsoCoverage3D::sample."""
+    S = max(1, math.ceil(max(norm(sub(a, b)), norm(sub(b, c)), norm(sub(c, a))) / spacing))
+    for i in range(S):
+        for j in range(S - i):
+            for third in ((1 / 3, 2 / 3) if i + j + 1 < S else (1 / 3,)):
+                yield add(a, add(mul(sub(b, a), (i + third) / S), mul(sub(c, a), (j + third) / S)))
+
+
+def figure_holes():
+    W, H = 1140, 440
+    svg = Svg(W, H)
+    pw, gap = 364, 14
+
+    def panel(i, title):
+        x = 10 + i * (pw + gap)
+        svg.panel(x, 10, pw, H - 20, title)
+        return x
+
+    def notes(x, lines):
+        for i, s in enumerate(lines):
+            svg.text(x + 14, H - 28 - 18 * (len(lines) - 1 - i), s, size=12, color=DIM_TEXT)
+
+    # (a) A planar hole filled.
+    x = panel(0, "(a) planar hole: fill it")
+    f = mapper(x + pw / 2, 198, 78, 0, 0)
+    radii = (1.40, 1.55, 1.42, 1.30, 1.48, 1.58, 1.45, 1.35, 1.52, 1.40, 1.33, 1.50, 1.56, 1.38)
+    ring = [(r * math.cos(2 * math.pi * k / len(radii)), r * math.sin(2 * math.pi * k / len(radii))) for k, r in enumerate(radii)]
+    outer = [mul(p, 1.95 / norm(p)) for p in ring]
+    for k in range(len(ring)):
+        j = (k + 1) % len(ring)
+        svg.poly([f(ring[k]), f(outer[k]), f(outer[j])], SPRINGL_A)
+        svg.poly([f(ring[k]), f(outer[j]), f(ring[j])], SPRINGL_A)
+    pts, tris = triangulate_hole(ring)
+    for t in tris:
+        svg.poly([f(pts[i]) for i in t], NEW, stroke=NEW, width=1.6, opacity=0.22)
+    for k in range(len(ring)):  # the mesh lies to the left of its open edges, so they run clockwise around the hole
+        open_edge(svg, f, ring[(k + 1) % len(ring)], ring[k])
+    for q in pts[len(ring):]:
+        svg.dot(f(q), NEW, 5)
+    notes(x, ("constrained Delaunay; interior points relaxed", "toward a centroidal Voronoi layout; the fill", "shares the rim's vertexes"))
+
+    # (b) The exposure check, in cross section: a sheet thinner than the reach.
+    x = panel(1, "(b) what still shows?")
+    reach, half, width = 1.0, 0.3, 4.4
+    scale = 72
+    f = mapper(x + (pw - width * scale) / 2, 200, scale, 0, 0)
+    svg.poly([f((0, half)), f((width, half)), f((width, -half)), f((0, -half))], WIRE, stroke=WIRE, opacity=0.18, dash="5 4")
+    top = [((0.0, half + 0.10), (1.65, half + 0.05)), ((2.75, half - 0.06), (width, half + 0.08))]  # facing up
+    bottom = [((0.0, -half - 0.06), (2.1, -half + 0.05)), ((2.1, -half + 0.05), (width, -half - 0.08))]  # facing down
+    for a, b in top:
+        svg.line(f(a), f(b), SPRINGL_A, 6)
+    for a, b in bottom:
+        svg.line(f(a), f(b), SPRINGL_B, 6)
+
+    def crosses(p, seg):
+        (a, b) = seg
+        if not min(a[0], b[0]) <= p[0] <= max(a[0], b[0]):
+            return False
+        y = a[1] + (b[1] - a[1]) * (p[0] - a[0]) / (b[0] - a[0])
+        return abs(y - p[1]) <= reach
+
+    samples = [((k + 0.5) * 0.25, half) for k in range(int(width / 0.25))]
+    exposed = [p for p in samples if not any(crosses(p, s) for s in top)]
+    assert exposed and all(any(crosses(p, s) for s in bottom) for p in exposed)  # only the facing rule exposes them
+    covered = [p for p in samples if p not in exposed]
+    shown = (covered[2], exposed[len(exposed) // 2])
+    for p in shown:
+        color = NEW if p in covered else MARKED
+        svg.line(f((p[0], p[1] - reach)), f((p[0], p[1] + reach)), color, 1.6, dash="4 4")
+    for p in samples:
+        svg.dot(f(p), MARKED if p in exposed else NEW, 4.5)
+    svg.text(f((shown[0][0], 0))[0], f((0, half + reach))[1] - 10, "covered", size=13, color=NEW, anchor="middle")
+    svg.text(f((shown[1][0], 0))[0], f((0, half + reach))[1] - 10, "exposed", size=13, color=MARKED, anchor="middle")
+    svg.text(f((width, 0))[0], f((0, half + 0.08))[1] - 14, "mesh, facing up", size=12, color=DIM_TEXT, anchor="end")
+    svg.text(f((width, 0))[0], f((0, -half - 0.08))[1] + 24, "mesh, facing down", size=12, color=DIM_TEXT, anchor="end")
+    svg.text(f((width, 0))[0] - 6, f((0, 0))[1] + 4, "inside", size=12, color=DIM_TEXT, anchor="end")
+    notes(x, ("a triangle facing the sample's way must cross", "its normal line within the reach (dashed): the far", "side of the sheet does not count"))
+
+    # (c) A hole that cannot be filled, patched.
+    x = panel(2, "(c) anything left: patch it")
+    size, cell = 4.0, 0.5
+    f = mapper(x + (pw - size * 70) / 2, 336, 70, 0, 0)
+    hole = [(0.85, 1.0), (2.1, 0.75), (3.2, 1.1), (3.3, 2.7), (2.2, 3.25), (0.95, 2.95)]
+    island = [(1.6, 1.65), (2.45, 1.55), (2.6, 2.3), (1.75, 2.4)]
+    svg.poly([f((0, 0)), f((size, 0)), f((size, size)), f((0, size))], SPRINGL_A)
+    svg.poly([f(p) for p in hole], PANEL, stroke=OPEN, width=3)
+    iso = []
+    count = int(size / cell)
+    for j in range(count):
+        for i in range(count):
+            a, b = (i * cell, j * cell), ((i + 1) * cell, j * cell)
+            c, d = (b[0], b[1] + cell), (a[0], a[1] + cell)
+            iso += [(a, b, c), (a, c, d)]
+    is_exposed = lambda p: inside_polygon(hole, p) and not inside_polygon(island, p)
+    svg.poly([f(p) for p in island], SPRINGL_B, stroke=OPEN, width=3)
+    patch = [t for t in iso if any(is_exposed(p) for p in triangle_samples(*t, 0.25))]
+    for t in patch:
+        svg.poly([f(p) for p in t], NEW, stroke=NEW, width=1.4, opacity=0.22)
+    for t in patch:
+        for p in triangle_samples(*t, 0.25):
+            if is_exposed(p):
+                svg.dot(f(p), MARKED, 2.8)
+    svg.poly([f(p) for p in hole], "none", stroke=OPEN, width=3)
+    svg.poly([f(p) for p in island], "none", stroke=OPEN, width=3)
+    notes(x, ("iso-surface triangles under exposed samples (red)", "are copied (green); they overlap the mesh"))
+    svg.save("sticky-holes.svg")
+
+
 if __name__ == "__main__":
     figure_welding()
     figure_snapping()
     figure_zipper()
+    figure_holes()

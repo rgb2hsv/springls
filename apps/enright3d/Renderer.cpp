@@ -578,17 +578,14 @@ struct RunGeometry {
             line << std::fixed << std::setprecision(1) << "sticky: " << 100.0 * s.stitchedFraction() << " % of edges stitched, " << s.openEdges.size()
                  << " open, " << s.regionClosed.size() << " regions (" << s.closedRegions() << " watertight), " << s.vertexes.size() << " vertexes\n"
                  << "sticky: avoided " << s.foldsAvoided << " folds, " << s.overlapsAvoided << " overlaps, " << s.topologyAvoided << " topology breaks; " << s.rounds
-                 << " rounds, ";
-            if (s.snapFirstMs > 0.0) {
-                line << "snapped first: " << s.clusteredVertexes << " corners gathered, " << s.cornersOnEdges << " onto edges, " << s.snapsShortened
-                     << " shortened, " << s.snapsUndone << " undone, ";
-            } else {
-                line << "snapped " << s.snappedVertexes << " vertexes (" << s.cornersSnapped << " corners, " << s.clusteredVertexes << " clustered, "
-                     << s.snapsShortened << " shortened), ";
+                 << " rounds, " << ms << " ms\nsticky: ";
+            line << "snapped " << s.snappedVertexes << " vertexes (" << s.cornersSnapped << " corners, " << s.clusteredVertexes << " clustered, "
+                 << s.snapsShortened << " shortened); zipped " << s.zipperSplits << " splits, " << s.zipperMerges << " merges\nsticky: filled " << s.holesFilled
+                 << " of " << s.holesFound << " holes";
+            if (s.exposedAfter >= 0.0) {
+                line << std::setprecision(3) << "; exposed " << 100.0 * s.exposedBefore << " to " << 100.0 * s.exposedAfter << " % (" << s.isoPatches
+                     << " iso patches, " << s.isoPatchTriangles << " triangles)";
             }
-            line << "zipped " << s.zipperSplits << " splits, " << s.zipperMerges << " merges, filled " << (s.holesFilledDelaunay + s.holesFilledFront + s.holesFilledOverlap)
-                 << " of " << s.holesFound << " holes (" << s.holesFilledDelaunay << " Delaunay, " << s.holesFilledFront << " front, " << s.holesFilledOverlap << " overlap), "
-                 << ms << " ms";
             stickySummary = line.str();
         }
         for (size_t w = 0; w < kConstellationCount; w++) {
@@ -980,7 +977,10 @@ void Renderer::draw(const ExperimentSnapshot &experiment, const Visibility &visi
     float headerScale = 1.0f;
     vg.fontSize(kTextFontSize);
     for (size_t i = 0; i < panels.size(); i++) {
-        for (const auto &line : HeaderLines(experiment, runs[views[i].run], status, impl.geometry[i].stickySummary)) {
+        const auto lines = HeaderLines(experiment, runs[views[i].run], status, impl.geometry[i].stickySummary);
+        // The sticky summary's extra lines fit the header by shrinking the text, so panels and frames keep their size.
+        headerScale = std::min(headerScale, kHeaderHeight / (kTitleFontSize - kTextFontSize + kTextLineHeight * static_cast<float>(lines.size() + 1)));
+        for (const auto &line : lines) {
             const float width = vg.textBounds(0.0f, 0.0f, line.first.c_str(), nullptr, nullptr);
             if (width > panels[i].w && width > 0.0f) headerScale = std::min(headerScale, panels[i].w / width);
         }

@@ -1159,8 +1159,8 @@ involved are drawn in red. Nothing is repaired: the check only reports.</p>
 <em>Sticky springls</em> (<code>StitchSpringls</code>, <code>StickySpringls3D</code>) turn one constellation's springls into a
 triangle mesh at the end of every step, for display and export, without changing the springls themselves
 (<code>--sticky</code>, or Sticky in the 3D GUI). Each DoubleWeave constellation is stitched on its own. The pipeline
-welds what lines up, snaps what nearly does, and zips seams into shared edges; nothing it does may fold the
-surface over.</p>
+welds what lines up, snaps what nearly does, zips seams into shared edges, fills the planar holes left, and patches
+whatever of the iso-surface still shows. No weld, snap, split, merge or fill may turn a triangle over.</p>
 
 <pre class="pseudo"><code><span class="k">function</span> <span class="f">StitchSpringls</span>(springls)
   each vertex: the closest edge of every neighboring springl within reach        <span class="c">// 1. correspondences</span>
@@ -1175,6 +1175,10 @@ surface over.</p>
   snap open-edge vertexes onto average lines, corners to crossings, clusters to   <span class="c">// 7. §3.16.3</span>
       their mean; halve, quarter or undo any move that folds
   zipper: split edges where a vertex lies on them, merge ends of edges alongside   <span class="c">// 8. §3.16.4</span>
+  fill planar holes with a constrained Delaunay triangulation                      <span class="c">// 9. §3.16.5</span>
+  sample the iso-surface, more closely near open edges; copy its triangles
+      under every sample the mesh does not cover
+  give each fan of triangles at a pinched vertex its own copy of it
   regions, open edges and watertightness from the mesh</code></pre>
 
 <h4 id="st-weld"><span class="num">3.16.1</span>Welding<a class="anchor" href="#st-weld" aria-label="Link to this section"></a></h4>
@@ -1268,23 +1272,63 @@ stitched fraction.</p>
   springls are one region. Computed by <code>docs/make_sticky_diagrams.py</code>.</figcaption>
 </figure>
 
-<h4 id="st-snapfirst"><span class="num">3.16.5</span>Snapping before welding<a class="anchor" href="#st-snapfirst" aria-label="Link to this section"></a></h4>
+<h4 id="st-holes"><span class="num">3.16.5</span>Filling and patching holes<a class="anchor" href="#st-holes" aria-label="Link to this section"></a></h4>
 
-<p><code>snapFirst</code> reverses the order: before any welding, springl corners of different springls that welding would
-join (an edge ending at one runs against an edge starting at the other) and that lie within
-<code>snapFirstCornerFraction</code> (0.2) of their shorter edge of each other gather at their mean; with
-<code>snapFirstToEdges</code>, clusters then project onto the inside of a neighboring edge running against them; no
-springl may turn over. Welding then runs on the snapped springls. It is off: it did not beat welding first
-(<a href="#r-sticky">§4.10</a>).</p>
+<p>Zippering leaves holes through which the iso-surface shows. Step 9 (<code>fillHoles</code>) closes them in two parts
+(<a href="#fig-sticky-holes">Figure 16</a>): it fills the holes it can join to the mesh, then patches whatever still
+shows, whatever the boundary around it looks like.</p>
+
+<p><strong>Filling.</strong> Boundary edges are traced into closed loops of at most 64 edges. At a vertex with several of
+them, every edge in is paired with one out, sharpest turn to the right first, so holes that touch at a vertex are
+separate loops and the result does not depend on where tracing starts. A loop is a hole when it winds against the
+surface around it (a region's outline winds with it). It is filled when it passes no vertex twice, no other
+triangle of its constellation crosses a short segment through its middle along the normal, and its vertexes lie
+within a tenth of its diameter of the plane through their mean, across the average normal of the triangles around
+it, where it projects to a simple polygon. DoubleWeave's two
+constellations cover each other, so only the hole's own counts. The fill is a constrained Delaunay triangulation in
+that plane. When the hole is larger than about two triangles, points on a hexagonal grid at the mean boundary edge
+length are added inside, moved toward a centroidal Voronoi layout in four Lloyd steps, and lifted off the plane by the
+boundary's offsets. Every triangle must face the surface, be nondegenerate and add no edge the mesh already has, or
+the hole stays open. The fill shares the boundary's vertexes and joins the largest region around the hole.</p>
+
+<p><strong>Finding what shows.</strong> Covered, curved and unsound holes are left, along with gaps that have no closed
+loop, so the rest is found from the surface rather than from loops. <code>IsoCoverage3D</code> samples the iso-surface
+every <code>exposureSpacing</code> (0.25 voxels), splitting each of its triangles into equal ones with a sample in the
+middle of each (at most 64 along an edge). A sample is <strong>covered</strong> when a mesh triangle of the same
+constellation, facing the same way, crosses the sample's normal line within twice the capsule radius on either side,
+and <strong>exposed</strong> otherwise. The facing test keeps the far side of a thin sheet from covering the near one.
+Each constellation is checked against the whole iso-surface. After filling, iso-surface triangles near open edges (their
+bounding boxes within the capsule radius of an edge's) are sampled again every <code>seamSpacing</code> (0.05 voxels),
+as the slits there are narrower than 0.25.</p>
+
+<p><strong>Patching</strong> (<code>isoPatches</code>). Every iso-surface triangle that holds an exposed sample is copied
+into the mesh, with one patch for each set of them joined through shared vertexes. A patch shares no vertex with the
+mesh, so it cannot break its topology. It belongs to the largest region covering any of its samples, or else to the
+springl nearest to it. Every exposed sample lies on a copied triangle, so none is exposed afterwards. That holds at the
+samples only: a gap that fits between them can remain. It does not make the mesh watertight, as patches overlap
+the mesh instead of joining it, and their borders count as open edges. Without an iso-surface, or with
+<code>isoPatches</code> off, step 9 ends after filling.</p>
+
+<figure id="fig-sticky-holes">
+  <img src="sticky-holes.svg" width="1140" height="440" alt="Filling and patching holes: (a) a planar hole ringed by open edges, filled by a Delaunay triangulation with relaxed interior points; (b) a thin sheet in cross section: samples under the gap in the upper mesh are exposed although the lower mesh is within the reach, because it faces the other way; (c) a hole with a separate piece of mesh inside it, where the iso-surface triangles under exposed samples are copied over the gap" loading="lazy">
+  <figcaption><span class="fig">Figure 16.</span> Filling and patching holes. (a) A planar hole is triangulated in its
+  plane, with interior points relaxed toward a centroidal Voronoi layout; the fill shares the rim's vertexes. (b) A thin
+  sheet in cross section: the samples under the gap are exposed although the sheet's other side is within the reach,
+  since it faces the other way. (c) A piece of mesh covers the middle of this hole, so it is not filled; the iso-surface
+  triangles holding exposed samples (drawn 0.25 voxels apart) are copied, overlapping the mesh. Computed by
+  <code>docs/make_sticky_diagrams.py</code>.</figcaption>
+</figure>
 
 <h4 id="st-display"><span class="num">3.16.6</span>Display and output<a class="anchor" href="#st-display" aria-label="Link to this section"></a></h4>
 
 <p>The sticky mesh replaces the springl layers in the 3D panels and saved frames, matcap shaded in its constellation's
 springl color with its wireframe, and every region is outlined in 3-pixel black: the edges only one of the region's
 triangles uses (stitched edges and the spokes of fanned springls are used by two). The panel header gives the
-stitched fraction, open edges, regions, the checks' counts, rounds, the snap and zipper counts, and the time. Save
+stitched fraction, open edges, regions, the checks' counts, rounds, the snap and zipper counts, the time, the holes filled, and the share of the iso-surface exposed before and after step 9
+with the patches added. Save
 sticky PLY (or <code>--frames</code> with <code>--sticky</code>) writes the mesh as binary PLY: vertexes, faces with their
-springl, region and whether the region is watertight, and the open edges.</p>
+springl, region and whether the region is watertight, and the open edges, with the hole and exposure counts as
+comments.</p>
 
 </section>
 
@@ -1342,7 +1386,7 @@ triangles, on 8 threads of a 20-thread CPU: <code>enright-3d-mesh-tracking --no-
     <figcaption>Semi-Lagrangian DoubleWeave <a href="videos/semi-lagrangian-doubleweave.mp4">mp4</a></figcaption>
   </figure>
 </div>
-<p class="gallery-caption"><span class="fig">Figure 16.</span> 2D Enright test, 64² base grid, T = 8. Posters show t = 1.73.</p>
+<p class="gallery-caption"><span class="fig">Figure 17.</span> 2D Enright test, 64² base grid, T = 8. Posters show t = 1.73.</p>
 
 <div class="table-wrap"><table>
 <caption><span class="fig">Table 2.</span> 2D errors at t = T (shape errors in domain units; the circle has radius 0.15).</caption>
@@ -1417,7 +1461,7 @@ error and a lower max shape error.</p>
     <figcaption>Semi-Lagrangian DoubleWeave 3D <a href="videos/3d-semi-lagrangian-doubleweave.mp4">mp4</a></figcaption>
   </figure>
 </div>
-<p class="gallery-caption"><span class="fig">Figure 17.</span> 3D Enright test, T = 3, quad springls. Posters show t = T/2, when the sphere is stretched into a thin, curled disk.</p>
+<p class="gallery-caption"><span class="fig">Figure 18.</span> 3D Enright test, T = 3, quad springls. Posters show t = T/2, when the sphere is stretched into a thin, curled disk.</p>
 
 <div class="table-wrap"><table>
 <caption><span class="fig">Table 5.</span> 3D errors at t = T (shape errors in domain units; the sphere has radius 0.15).</caption>
@@ -1500,7 +1544,7 @@ enright-2d-adaptive-multi-springls --no-gui -j 4 -d 4 --frames &lt;dir&gt;</code
     <figcaption>Adaptive Multi-Object Springls <a href="videos/adaptive-multi-springls.mp4">mp4</a></figcaption>
   </figure>
 </div>
-<p class="gallery-caption"><span class="fig">Figure 18.</span> 2D multi-object Enright test, four
+<p class="gallery-caption"><span class="fig">Figure 19.</span> 2D multi-object Enright test, four
 regions, T = 8; uniform 256², adaptive 32² at depth 4. Posters show t = 1.73.</p>
 
 <div class="table-wrap"><table>
@@ -1611,7 +1655,7 @@ show the flow easing to rest at T/2 and turning back.</p>
     <figcaption>Stone, Hodge flow <a href="videos/stone-surf-springls.mp4">mp4</a></figcaption>
   </figure>
 </div>
-<p class="gallery-caption"><span class="fig">Figure 19.</span> The loop test with the puzzle piece on the
+<p class="gallery-caption"><span class="fig">Figure 20.</span> The loop test with the puzzle piece on the
 sphere and the stone (<code>--max-level 3</code>): the region (warm white), springls, contour (cyan),
 the Lagrangian reference (ivory) and the flow (dark fuchsia arrows). Posters show t = T/4.</p>
 
@@ -1634,7 +1678,7 @@ full-speed schedule.</caption>
 ninth of the earlier 0.033, in a third of the sub-steps. The largest error (0.14 h<sub>t</sub>) is the same at
 sub-steps of ⅓, 1 and 2 h<sub>t</sub>, and the particles themselves come back within 0.002 h<sub>t</sub>, so it is
 the rebuild's, not the motion's. On the stone the Hodge flow, not rigid,
-shears the piece into a long thin sliver by mid-loop (<a href="#i-results">Figure 19</a>), with springls
+shears the piece into a long thin sliver by mid-loop (<a href="#i-results">Figure 20</a>), with springls
 added as it stretches (960 at the peak); the reverse half brings it back within 0.014% of its area and a
 mean shape error of a fiftieth of an edge length (1.6 h<sub>t</sub> at most), against +0.40% and 0.231
 before. The 0.48% along the way is the smoothed flow's own compression, which it undoes on the way back.
@@ -1652,7 +1696,7 @@ earlier schedule).</p>
     <figcaption>Mesh Tracking 3D (semi-Lagrangian level set) <a href="videos/3d-mesh-tracking.mp4">mp4</a></figcaption>
   </figure>
 </div>
-<p class="gallery-caption"><span class="fig">Figure 20.</span> The 3D Enright test with mesh tracking, T = 3: the tracked
+<p class="gallery-caption"><span class="fig">Figure 21.</span> The 3D Enright test with mesh tracking, T = 3: the tracked
 mesh, white with its wireframe (with <code>--set checkMesh=1</code>, triangles that fold over or overlap are drawn
 red). The poster shows t = T/2.</p>
 
@@ -1690,39 +1734,50 @@ springls, so current numbers differ from wedge's.</p>
 <h3 id="r-sticky"><span class="num">4.10</span>Sticky springls<a class="anchor" href="#r-sticky" aria-label="Link to this section"></a></h3>
 
 <p>Sticky springls are measured on <code>enright-3d-springls</code> (quad springls, 128³ grid) from checkpoints at
-t = 0.75 (8,582 springls, 34,400 springl edges) and t = 1.5 (9,689 springls, 38,600 edges), each resumed for one step
-and stitched; one run per row. <strong>Holes</strong> is the share of the drawn surface, in a 900-pixel frame at zoom 3,
-where the back faces show through a gap (light grey); it varies by about 0.1 points from run to run. Times are the
-stitching alone, with 16 threads on this machine.</p>
+t = 0.75 (8,582 springls, 34,328 springl edges) and t = 1.5 (9,689 springls, 38,756 edges), stitched as saved; Table 14
+adds other methods. <strong>Exposed</strong> is the share of the iso-surface's area the mesh leaves uncovered, by the
+rule of <a href="#st-holes">§3.16.5</a>, measured separately from the stitching on samples at most 0.04 voxels apart
+(about 30 million for each checkpoint). Times are the stitching alone, the median of three runs with 16 threads on
+this machine.</p>
 
 <div class="table-wrap"><table>
 <caption><span class="fig">Table 12.</span> The pipeline stages, default settings (minOverlap 0.3, weakest-stitch bans).</caption>
 <thead><tr><th></th><th colspan="4" style="text-align:center">t = 0.75</th><th colspan="4" style="text-align:center">t = 1.5</th></tr>
-<tr><th>stages</th><th class="n">open edges</th><th class="n">regions</th><th class="n">holes</th><th class="n">time</th><th class="n">open edges</th><th class="n">regions</th><th class="n">holes</th><th class="n">time</th></tr></thead>
+<tr><th>stages</th><th class="n">open edges</th><th class="n">regions</th><th class="n">exposed</th><th class="n">time</th><th class="n">open edges</th><th class="n">regions</th><th class="n">exposed</th><th class="n">time</th></tr></thead>
 <tbody>
-<tr><td>welding (1–6)</td><td class="n">12,418</td><td class="n">435</td><td class="n">1.70%</td><td class="n">236 ms</td><td class="n">13,484</td><td class="n">371</td><td class="n">4.02%</td><td class="n">343 ms</td></tr>
-<tr><td>+ snapping (7)</td><td class="n">12,332</td><td class="n">426</td><td class="n">0.75%</td><td class="n">343 ms</td><td class="n">13,470</td><td class="n">379</td><td class="n">1.82%</td><td class="n">450 ms</td></tr>
-<tr class="best"><td>+ zippering (8)</td><td class="n">4,004</td><td class="n">18</td><td class="n">0.24%</td><td class="n">936 ms</td><td class="n">4,956</td><td class="n">29</td><td class="n">0.55%</td><td class="n">1,232 ms</td></tr>
+<tr><td>welding (1–6)</td><td class="n">12,366</td><td class="n">458</td><td class="n">15.91%</td><td class="n">232 ms</td><td class="n">13,604</td><td class="n">399</td><td class="n">14.52%</td><td class="n">342 ms</td></tr>
+<tr><td>+ snapping (7)</td><td class="n">12,366</td><td class="n">458</td><td class="n">9.01%</td><td class="n">357 ms</td><td class="n">13,604</td><td class="n">399</td><td class="n">7.44%</td><td class="n">497 ms</td></tr>
+<tr><td>+ zippering (8)</td><td class="n">4,201</td><td class="n">29</td><td class="n">3.32%</td><td class="n">990 ms</td><td class="n">5,195</td><td class="n">35</td><td class="n">2.49%</td><td class="n">1,532 ms</td></tr>
+<tr><td>+ filling (9)</td><td class="n">2,884</td><td class="n">28</td><td class="n">1.24%</td><td class="n">1,102 ms</td><td class="n">4,130</td><td class="n">35</td><td class="n">1.16%</td><td class="n">1,643 ms</td></tr>
+<tr class="best"><td>+ patching (9)</td><td class="n">4,309</td><td class="n">28</td><td class="n">0.00008%</td><td class="n">1,548 ms</td><td class="n">6,459</td><td class="n">35</td><td class="n">0.00012%</td><td class="n">2,131 ms</td></tr>
 </tbody></table></div>
 
-<p>Welding stitches 64–65% of the springl edges into 370–440 regions (Table 13). Snapping moves vertexes but no edge,
-so the open edges and regions stay, while the visible holes fall by more than half. Zippering joins the seams that
-snapping lined up: open edges fall by about two thirds, the regions to under thirty, and the holes by about another
-two thirds, to 0.24% and 0.55% of the surface. The zipped meshes are manifold: no edge is used twice the same way
-or by more than two triangles, and no vertex is pinched, once the 339 (t = 0.75) and 563 (t = 1.5) vertexes that splits
-leave pinched in a repeat run are given one copy per fan. Zippering is the costly stage: it roughly triples the stitching time,
-since its sweeps rebuild the edge and vertex maps each time.</p>
+<p>Welding stitches 64–65% of the springl edges into 400–460 regions. Snapping moves vertexes but no edge, so the open
+edges and regions stay, while the exposed area falls by 43–49%. Zippering joins the seams that snapping
+lined up: open edges fall by about two thirds, the regions to 29 and 35, and the exposed area by about another two
+thirds. Filling closes 360 of 464 holes at t = 0.75 and 308 of 412 at t = 1.5, in about 110 ms, and cuts
+the exposed area by 63% and 53%. Of the holes left open, 10 and 8 have a loop that passes a vertex twice; the others
+are covered at their middle, curved, or had no sound fill.</p>
+
+<p>Patching covers the rest. Nothing is exposed at the pipeline's own samples, and the finer ones find 17 spots
+(t = 0.75) and 25 (t = 1.5), 0.0005–0.0006 square voxels each on average. The 166 and 173 patches have 1,459 and 1,961
+triangles (5.6% and 6.7% of the mesh). As they overlap the mesh without joining it, open edges rise again, and the
+mesh's area, 1.4% and 6.2% more than the iso-surface's after filling, ends 5.8% and 10.7% more. Zippering is the
+costliest stage at 0.6–1.0 s, as its sweeps rebuild the edge and vertex maps each time; filling and patching together
+add 0.6 s. No edge of the finished meshes is used twice the same way, and no vertex is pinched: at the end, 326
+(t = 0.75) and 866 (t = 1.5) pinched vertexes are given one copy per fan.</p>
 
 <figure id="fig-sticky-stages">
-  <img src="sticky-stages.jpg" width="1366" height="906" alt="The sticky mesh of enright-3d-springls at t = 0.75 (top) and t = 1.5 (bottom), zoom 3, after welding, after snapping and after zippering (left to right): light patches are gaps, black lines are region borders, and both shrink from left to right" loading="lazy">
-  <figcaption><span class="fig">Figure 21.</span> The sticky mesh of <code>enright-3d-springls</code> at t = 0.75 (top) and
-  t = 1.5 (bottom), zoom 3, after welding, after snapping and after zippering (left to right). Light patches are gaps,
-  where the back faces show through; black lines are region borders. Snapping closes most gaps along seams;
-  zippering removes most borders, leaving small loops of open edges.</figcaption>
+  <img src="sticky-stages.jpg" width="1824" height="908" alt="The sticky mesh of enright-3d-springls at t = 0.75 (top) and t = 1.5 (bottom), zoom 3, after welding, after snapping, after zippering, and after filling and patching (left to right): light patches are gaps and black lines are region borders; most borders go with zippering, and the last column shows small outlines where patches lie but no visible gaps" loading="lazy">
+  <figcaption><span class="fig">Figure 22.</span> The sticky mesh of <code>enright-3d-springls</code> at t = 0.75 (top) and
+  t = 1.5 (bottom), zoom 3, after welding, after snapping, after zippering, and after filling and patching (left to
+  right). Light patches are gaps, where the back faces show through; black lines are region borders. Snapping closes
+  much of the gaps along seams and zippering removes most borders. Filling and patching close the remaining gaps;
+  the patches' own borders are outlined too.</figcaption>
 </figure>
 
 <div class="table-wrap"><table>
-<caption><span class="fig">Table 13.</span> Welding alone (steps 1–6): the overlap threshold and the ban.</caption>
+<caption><span class="fig">Table 13.</span> Welding alone (steps 1–6): the overlap threshold and the ban; holes are as seen in one view.</caption>
 <thead><tr><th></th><th></th><th colspan="4" style="text-align:center">t = 0.75</th><th colspan="4" style="text-align:center">t = 1.5</th></tr>
 <tr><th>minOverlap</th><th>ban</th><th class="n">stitched</th><th class="n">regions</th><th class="n">holes</th><th class="n">time</th><th class="n">stitched</th><th class="n">regions</th><th class="n">holes</th><th class="n">time</th></tr></thead>
 <tbody>
@@ -1731,6 +1786,12 @@ since its sweeps rebuild the edge and vertex maps each time.</p>
 <tr><td>0.3</td><td>springls</td><td class="n">61.3%</td><td class="n">895</td><td class="n">1.38%</td><td class="n">176 ms</td><td class="n">61.7%</td><td class="n">956</td><td class="n">3.89%</td><td class="n">192 ms</td></tr>
 <tr class="best"><td>0.3</td><td>weakest</td><td class="n">63.9%</td><td class="n">435</td><td class="n">1.70%</td><td class="n">236 ms</td><td class="n">65.1%</td><td class="n">371</td><td class="n">4.02%</td><td class="n">343 ms</td></tr>
 </tbody></table></div>
+
+<p>Table 13 was measured earlier, one run per row, each checkpoint resumed for one step before stitching; its last
+row differs a little from Table 12's first. Its <strong>holes</strong> are the share of the drawn surface in a 900-pixel
+frame at zoom 3 where the back faces show through a gap. They vary by about 0.1 points from run to run, and they count
+only what that view shows, so they are far below the exposed area: for the bottom row, 1.70% and 4.02% of the view,
+against 15.91% and 14.52% of the surface in Table 12. They are used only to compare settings.</p>
 
 <p>The overlap threshold matters most: from 0.5 to 0.3 the stitched fraction rises by 11 points. Banning only the
 weakest stitch at each problem, instead of every stitch of the springls involved, adds 2–3 points and halves the
@@ -1741,17 +1802,55 @@ problem again. Of the open edges left after welding, a few percent of all edges 
 partners, and about as many are blocked by the rule that no weld gathers two corners of one springl; both are
 geometric mismatches between neighbors, which zippering resolves where the geometry allows.</p>
 
-<p>Snapping before welding (<a href="#st-snapfirst">§3.16.5</a>), measured before zippering was added, welded slightly
+<p>Snapping before welding was also tried, and has since been removed: springl corners that welding would join first
+gathered at their mean, optionally then projecting onto neighboring edges, and welding ran on the snapped springls.
+Measured before zippering was added, it welded slightly
 more when kept tight (11,301 pairs against 11,035 at t = 0.75, corners within 0.2 of their edge, no vertex-to-edge
 moves) but left more holes; with step 7 after it, it was about even with welding first, and wider snapping (half the
 edge, or vertex-to-edge moves) distorted the springls enough that welding lost a third of its stitches. Placing
 corners at line crossings and clustering nearby open vertexes in step 7 doubled the open edges that end within 0.02 of
 a neighbor, but changed the visible holes by less than the run-to-run variation; a second snapping pass reaching 1.5
-times further cut the holes by a quarter to a third, and is available as <code>snapPasses</code>. In the frames, the holes
-left after zippering are mostly small closed loops of a few open edges, which the hole-filling triangulations surveyed
-by Attene et al. <sup class="ref"><a href="#ref-35">[35]</a></sup> would close; overlapping springls, whose open edges lie over
-a neighboring region, could instead be clipped and zippered as Turk and Levoy zipper overlapping range images
-<sup class="ref"><a href="#ref-37">[37]</a></sup>.</p>
+times further cut the holes by a quarter to a third, and is available as <code>snapPasses</code>. These comparisons use the one-view
+holes too.</p>
+
+<div class="table-wrap"><table>
+<caption><span class="fig">Table 14.</span> The whole pipeline by method: the exposed area, patches and time.</caption>
+<thead><tr><th></th><th class="n"></th><th colspan="2" style="text-align:center">own samples</th><th colspan="2" style="text-align:center">finer, at the end</th><th class="n"></th><th class="n"></th></tr>
+<tr><th>case</th><th class="n">springls</th><th class="n">zippered</th><th class="n">filled</th><th class="n">exposed</th><th class="n">spots</th><th class="n">patches</th><th class="n">time</th></tr></thead>
+<tbody>
+<tr><td>springls, t = 0.75</td><td class="n">8,582</td><td class="n">3.32%</td><td class="n">1.24%</td><td class="n">0.00008%</td><td class="n">17</td><td class="n">1,459 (5.6%)</td><td class="n">1.5 s</td></tr>
+<tr><td>springls, t = 1.5</td><td class="n">9,689</td><td class="n">2.49%</td><td class="n">1.16%</td><td class="n">0.00012%</td><td class="n">25</td><td class="n">1,961 (6.7%)</td><td class="n">2.1 s</td></tr>
+<tr><td>DoubleWeave, 25 steps</td><td class="n">13,629</td><td class="n">0.20%</td><td class="n">0.13%</td><td class="n">0.00011%</td><td class="n">7</td><td class="n">184 (0.6%)</td><td class="n">1.5 s</td></tr>
+<tr><td>adaptive springls, 2 steps</td><td class="n">25,866</td><td class="n">0.039%</td><td class="n">0.017%</td><td class="n">0.0012%</td><td class="n">7</td><td class="n">42 (0.1%)</td><td class="n">2.5 s</td></tr>
+<tr><td>adaptive DoubleWeave, 2 steps</td><td class="n">51,728</td><td class="n">0.11%</td><td class="n">0.059%</td><td class="n">0.0062%</td><td class="n">39</td><td class="n">213 (0.2%)</td><td class="n">11.2 s</td></tr>
+</tbody></table></div>
+
+<p>Table 14's own samples are the pipeline's (0.25 voxels apart), after zippering and after filling; the finer ones are
+those of Table 12, after patching. Patches are in triangles, with their share of the mesh. DoubleWeave's exposed area
+is summed over its two constellations, each against the whole iso-surface.
+In every case nothing is exposed at the pipeline's own samples once step 9 ends, no edge is used twice the
+same way and no vertex is pinched. The last three cases start from t = 0 (quad springls, default grids); their short
+runs say little about the thin features of long adaptive ones, which were not measured. Small changes between
+DoubleWeave runs move its counts a little.</p>
+
+<p>Step 9 had more stages in development, removed after switching them off in turn on the two checkpoints, then all
+together on the five cases. Dilation grew the open edges next to
+exposed surface until they met and zippered them again; every patch also took the ring of iso-surface triangles around
+it; and curved holes were closed by an advancing front. The patches leave nothing exposed at the pipeline's samples with
+or without these stages, and the front made little difference. Without dilation, the front and the ring, stitching is
+27–44% faster over the five cases above (3.7 to 2.1 s at t = 1.5; single runs except at the two checkpoints), and the mesh's area exceeds the iso-surface's by less
+(19.0% to 10.7% at t = 1.5, 7.3% to 5.8% at t = 0.75). Dilation and the ring had to go together: without dilation but
+with the ring, the mesh's area exceeds the iso-surface's by 17% at t = 0.75 and 22–23% at t = 1.5. There are costs. The ring also covered gaps between samples, and
+without these stages the finer samples find more spots (3 to 17 at t = 0.75, 3 to 25 at t = 1.5); dilation welded some seams that are now only patched, and
+a few more regions remain in four of the five cases (24 to 28, and 26 to 35, at the two checkpoints), and at t = 0.75
+there are more open edges (3,693 to 4,309). The other stages are needed. Without
+zippering, the longer pipeline left 456 and 398 regions instead of 24 and 26. Without snapping, the present
+pipeline left 101 regions instead of 4 on adaptive springls. Without the closer samples near open edges, the longer pipeline left
+0.0023% (t = 0.75) and 0.0017% (t = 1.5) exposed, roughly 90 to 230 times as much.</p>
+
+<p>Patches could be joined to the mesh rather than laid over it: overlapping sheets can be clipped and zippered as Turk
+and Levoy zipper overlapping range images <sup class="ref"><a href="#ref-37">[37]</a></sup>, and Attene et al.
+<sup class="ref"><a href="#ref-35">[35]</a></sup> survey other ways to fill holes and close gaps.</p>
 </section>
 
 <!-- ============================================================ 5 -->
