@@ -373,3 +373,33 @@ TEST(tsdf_mesh_reports_empty_input)
     bad.voxelPixels = 1;
     check(errorFrom([&] { buildTsdfMesh(camera, [&](size_t) { return renderDepth(camera[0], kGround); }, {}, bad); }));
 }
+
+TEST(tsdf_mesh_survives_noise_and_disagreement)
+{
+    // Depth errors of 1.5 pixels, or one view that's a few voxels behind the others. Both make meshes with lots of
+    // joined surfaces and tunnels. Errors alone always have to work. Where views disagree, meshlet-optimizer can still
+    // leave a crack. That has to be reported, instead of returning a mesh with one, and nothing else can go wrong.
+    size_t copied = 0, split = 0;
+    for (uint32_t seed = 0; seed < 6; seed++) {
+        const bool disagree = seed % 2 == 1;
+        std::mt19937 rng(seed);
+        std::normal_distribution<double> normal(0, disagree ? 0.3 : 1.5);
+        std::vector<DepthCamera> cameras;
+        std::vector<DepthImage> images;
+        for (int i = 0; i < 4; i++) {
+            const Vec3d eye(0.2 * i, 0.1 * i, 10);
+            cameras.push_back(lookAt(eye, Vec3d(eye.x(), eye.y(), 0), 160, 120, 100));
+            const Surface plane = planeSurface(Vec3d(0, 0, disagree && i == 3 ? -1.0 : 0.07), Vec3d(0.2, 0.1, 1).normalized());
+            images.push_back(renderDepth(cameras.back(), plane, [&](int, int, double depth) { return normal(rng) * depth / 100; }));
+        }
+        const std::string error = errorFrom([&] {
+            const Result result = buildTsdfMesh(cameras, [&](size_t view) { return images[view]; }, {}, Settings());
+            CHECK(result.triangles.size() > 100);
+            copied += result.report.verticesCopied;
+            split += result.report.edgesSplit;
+        });
+        if (!error.empty()) std::printf("seed %u: %s\n", seed, error.c_str());
+        CHECK(error.empty() || (disagree && error.find("left cracks between levels") != std::string::npos));
+    }
+    CHECK(copied > 100 && split > 0);  // they have the problems this is for
+}

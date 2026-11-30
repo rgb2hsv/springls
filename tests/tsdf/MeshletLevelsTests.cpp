@@ -120,6 +120,25 @@ TEST(open_meshlets_keep_repaired_copies_apart)
     const MeshletLevels levels = build(mesh);
     checkOpenEdges(mesh, levels);
     if (!levels.meshes.empty()) checkGroups(levels);
+    // Some copies are on borders between regions, where the builder finds vertices by their positions.
+    std::set<std::array<float, 3>> moved, onBorder;
+    for (size_t v = 0; v < mesh.vertexes.size(); v++) {
+        const Vec3 &p = mesh.vertexes[v];
+        if (v >= originals || p != before[v]) moved.insert({p.x(), p.y(), p.z()});
+    }
+    if (!levels.meshes.empty()) {
+        std::vector<int> regionOf(levels.meshes[0].vertexes.size(), -1);
+        for (size_t r = 0; r < levels.regions.size() && levels.regions[r].level == 0; r++) {
+            for (uint32_t t : levels.regions[r].triangles) {
+                for (uint32_t v : levels.meshes[0].triangles[t]) {
+                    const Vec3 &p = levels.meshes[0].vertexes[v];
+                    if (regionOf[v] >= 0 && regionOf[v] != static_cast<int>(r) && moved.count({p.x(), p.y(), p.z()})) onBorder.insert({p.x(), p.y(), p.z()});
+                    regionOf[v] = static_cast<int>(r);
+                }
+            }
+        }
+    }
+    CHECK(moved.size() >= 450 && onBorder.size() >= 20);
     for (const TriMesh &level : levels.meshes) {
         std::set<std::array<float, 3>> positions;
         size_t repeated = 0;

@@ -103,17 +103,25 @@ double distance95(const std::vector<Triangle> &list, const TriangleTree3D &input
     return *at;
 }
 
-// Edges that only one triangle has, smaller end first.
+// Edges that triangles don't use equally often in each direction, smaller end first.
 using Edge = std::array<std::array<float, 3>, 2>;
 std::vector<Edge> singleEdges(const std::vector<Triangle> &list)
 {
-    std::vector<Edge> all, single;
+    std::vector<std::pair<Edge, int>> all;
     for (const Triangle &t : list) {
-        for (int k = 0; k < 3; k++) all.push_back({std::min(t.v[k], t.v[(k + 1) % 3]), std::max(t.v[k], t.v[(k + 1) % 3])});
+        for (int k = 0; k < 3; k++) {
+            const auto &a = t.v[k], &b = t.v[(k + 1) % 3];
+            all.emplace_back(Edge{std::min(a, b), std::max(a, b)}, a < b ? 1 : -1);
+        }
     }
     std::sort(all.begin(), all.end());
-    for (size_t i = 0; i < all.size(); i++) {
-        if ((i == 0 || all[i] != all[i - 1]) && (i + 1 == all.size() || all[i] != all[i + 1])) single.push_back(all[i]);
+    std::vector<Edge> single;
+    for (size_t first = 0; first < all.size();) {
+        size_t last = first;
+        int direction = 0;
+        for (; last < all.size() && all[last].first == all[first].first; last++) direction += all[last].second;
+        if (direction != 0) single.push_back(all[first].first);
+        first = last;
     }
     return single;
 }

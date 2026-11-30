@@ -110,10 +110,14 @@ CutChoice chooseCutWithMinimum(const MeshletLevels &levels, const std::vector<do
                                const std::function<double(const std::vector<int> &regions)> &overallSize, size_t &lowered)
 {
     std::vector<uint8_t> fails(levels.regions.size(), 0);
-    while (true) {
+    double sizeWithoutMinimum = 0;
+    for (size_t pass = 0;; pass++) {
         const CutValues values = cutValues(levels, groupSize, fails);
         lowered = values.lowered;
         CutChoice cut = chooseCut(levels, values, target, maxTriangles, overallSize);
+        if (pass == 0) sizeWithoutMinimum = cut.wantedSize;
+        cut.sizeWithoutMinimum = sizeWithoutMinimum;
+        cut.minimumPasses = pass;
 
         // How many more small triangles there are than allowed, in the mesh and in each region.
         const auto excessOf = [&](size_t small, size_t triangles) { return static_cast<double>(small) - maxSmallShare * static_cast<double>(triangles); };

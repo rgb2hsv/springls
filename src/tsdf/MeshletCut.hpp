@@ -27,6 +27,9 @@ struct CutChoice {
     double threshold = 0;
     double size = 0;        // overall size of the chosen regions
     double wantedSize = 0;  // before raising the threshold to fit the limit
+    // From chooseCutWithMinimum(): the size it would have without the minimum, and how many more times it chose.
+    double sizeWithoutMinimum = 0;
+    size_t minimumPasses = 0;
     std::vector<int> regions;
     size_t triangles = 0;
 };

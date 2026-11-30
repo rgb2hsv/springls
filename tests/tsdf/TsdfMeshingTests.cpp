@@ -429,6 +429,119 @@ TEST(tsdf_reconstructs_shapes)
     for (int i = 0; i < 100; i++) CHECK(crossings(mesh, centre, fibonacci(i, 100), false) == 1);
 }
 
+TEST(tsdf_disagreeing_views_have_no_inside_out_layer)
+{
+    // One view's surface is several voxels behind the others'. Between them, the front surface's negative distances
+    // meet the back one's positive ones, which looks like a third surface that faces away from every view.
+    const double h = 0.25;
+    for (const int agree : {1, 3}) {
+        for (const double offset : {3.5, 4.0, 4.5, 5.5, 6.5, 8.0}) {
+            std::mt19937 rng(17);
+            std::normal_distribution<double> normal(0, 0.3);
+            std::vector<DepthMap> views;
+            for (int i = 0; i <= agree; i++) {
+                const Vec3d eye(0.2 * i, 0.1 * i, 10);
+                const Surface plane = planeSurface(Vec3d(0, 0, i == agree ? -offset * h : 0.07), Vec3d(0.05, 0.03, 1).normalized());
+                views.push_back(renderMap(lookAt(eye, Vec3d(eye.x(), eye.y(), 0), 100, 100, 100), plane, [&](int, int, double d) { return normal(rng) * d / 100; }));
+            }
+            TsdfGrid3D grid = fuse(views);
+            grid.synchronize();
+            const TriMesh mesh = grid.extractSurface();
+            double away = 0, area = 0;
+            for (size_t f = 0; f < mesh.triangles.size(); f++) {
+                const Vec3 n = faceNormal(mesh, f);
+                area += n.norm();
+                away += n.z() < -0.5f * n.norm() ? n.norm() : 0;
+            }
+            CHECK(area > 10);
+            // Single faces can still fold over where the layers meet, as they can in noise. But none of them form a
+            // layer. Find the largest patch of connected faces that point away.
+            std::map<std::pair<uint32_t, uint32_t>, std::vector<size_t>> facesOf;
+            std::vector<uint8_t> isAway(mesh.triangles.size(), 0);
+            for (size_t f = 0; f < mesh.triangles.size(); f++) {
+                const Vec3 n = faceNormal(mesh, f);
+                isAway[f] = n.z() < -0.5f * n.norm();
+                for (int k = 0; isAway[f] && k < 3; k++) facesOf[std::minmax(mesh.triangles[f][k], mesh.triangles[f][(k + 1) % 3])].push_back(f);
+            }
+            size_t largest = 0;
+            for (size_t start = 0; start < isAway.size(); start++) {
+                if (!isAway[start]) continue;
+                std::vector<size_t> patch{start};
+                isAway[start] = 0;
+                for (size_t i = 0; i < patch.size(); i++) {
+                    for (int k = 0; k < 3; k++) {
+                        for (size_t g : facesOf[std::minmax(mesh.triangles[patch[i]][k], mesh.triangles[patch[i]][(k + 1) % 3])]) {
+                            if (isAway[g]) patch.push_back(g);
+                            isAway[g] = 0;
+                        }
+                    }
+                }
+                largest = std::max(largest, patch.size());
+            }
+            std::printf("  %d views agree, offset %g: %.2f%% faces away, the largest patch has %zu of %zu faces\n", agree, offset, 100 * away / area, largest, mesh.triangles.size());
+            CHECK(largest <= 10 && away <= 0.01 * area);
+            // Both real surfaces are still there when they're far enough apart.
+            if (offset == 8) CHECK(crossings(mesh, Vec3d(0.513, 0.307, 50), Vec3d(0, 0, -1), true) == 2);
+        }
+    }
+}
+
+TEST(tsdf_direction_check_keeps_real_surfaces)
+{
+    // On a clean surface, the check mustn't leave out anything, even small faces that fold over.
+    for (const double radius : {1.3, 2.0, 5.0}) {
+        const Surface wavy = [&](const Vec3d &origin, const Vec3d &ray) -> std::optional<double> {
+            const auto outside = [&](double t) {
+                const Vec3d p = origin + t * ray, d = p.normalized();
+                return p.norm() - radius * (1 + 0.08 * std::sin(4 * d.x()) * std::cos(3 * d.y()) + 0.05 * std::sin(5 * d.z()));
+            };
+            const double length = ray.norm(), first = (origin.norm() - 1.2 * radius) / length, last = (origin.norm() + 1.2 * radius) / length, step = 0.01 * radius / length;
+            for (double t = first; t < last; t += step) {
+                if (outside(t) > 0) continue;
+                double lo = t - step, hi = t;
+                for (int i = 0; i < 40; i++) (outside(0.5 * (lo + hi)) > 0 ? lo : hi) = 0.5 * (lo + hi);
+                return hi;
+            }
+            return std::nullopt;
+        };
+        std::vector<DepthMap> views;
+        for (int i = 0; i < 24; i++) {
+            const Vec3d direction = fibonacci(i, 24);
+            views.push_back(renderMap(lookAt((16 + 4 * direction.x()) * direction, Vec3d(0, 0, 0), 200, 200, 250), wavy));
+        }
+        TsdfGrid3D grid = fuse(views);
+        grid.synchronize();
+        const TriMesh with = grid.extractSurface();
+        for (size_t b = 0; b < grid.blocks().size(); b++) grid.blockForTest(b).facing.clear();
+        const TriMesh without = grid.extractSurface();
+        CHECK(with.triangles.size() > 200 && with.triangles == without.triangles && with.vertexes == without.vertexes);
+        CHECK(openEdges(with).empty());
+    }
+}
+
+TEST(tsdf_thin_slabs_keep_both_sides)
+{
+    // Views from both sides of a slab. They see surfaces that face opposite ways, so neither is inside out.
+    for (const double thickness : {4.0, 5.0, 6.0, 8.0}) {
+        const double half = 0.5 * thickness * 0.25;
+        std::vector<DepthMap> views;
+        for (const double side : {1.0, -1.0}) {
+            for (int i = 0; i < 3; i++) {
+                const Vec3d eye(0.3 * i, 0.2 * i, side * 10);
+                views.push_back(renderMap(lookAt(eye, Vec3d(eye.x(), eye.y(), 0), 100, 100, 100), planeSurface(Vec3d(0, 0, side * half + 0.03), Vec3d(0, 0, side))));
+            }
+        }
+        TsdfGrid3D grid = fuse(views);
+        grid.synchronize();
+        const TriMesh mesh = grid.extractSurface();
+        CHECK(facingAway(mesh, [](const Vec3d &p) { return Vec3d(0, 0, p.z() > 0.03 ? 1 : -1); }) == 0);
+        size_t open = 0;
+        for (const EdgePosition &e : openEdges(mesh)) open += std::max(std::abs(e[0][0]), std::abs(e[0][1])) < 2.5;
+        CHECK(open == 0);
+        for (int i = 0; i < 20; i++) CHECK(crossings(mesh, Vec3d(1.3 * std::cos(i) + 0.013, 1.3 * std::sin(2 * i) + 0.007, 50), Vec3d(0, 0, -1), true) == 2);
+    }
+}
+
 TEST(tsdf_mesh_ignores_thread_count)
 {
 #ifdef SPRINGLS_OPENMP

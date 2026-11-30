@@ -45,6 +45,8 @@ public:
         Key key;
         double h = 0;                         // cell width
         std::vector<float> distance, weight;  // kNodeCount values each, or empty if no view has updated the block
+        // The normals of the surfaces measured there, added together. Nearer ones count more. Tests can leave it empty.
+        std::vector<Vec3> facing;
         Vec3d origin() const
         {
             return Vec3d(static_cast<double>(key.index[0]), static_cast<double>(key.index[1]), static_cast<double>(key.index[2])) * (h * kBlockCells);
@@ -71,7 +73,9 @@ public:
 
     // Meshes the surface with surface nets, as AdaptiveGrid3D::extractSurface() does. The weights are the mask:
     // there's only a face around an edge if all four cells there exist, and all their corners are valid. So there
-    // aren't any where the distances aren't. Faces are counter-clockwise as seen from the cameras.
+    // aren't any where the distances aren't. Faces are counter-clockwise as seen from the cameras. There aren't
+    // any where distances go up the opposite way to the surfaces measured there. They'd be in false layers, between surfaces that different
+    // views put a few voxels apart: the front one's negative distances meet the back one's positive ones.
     TriMesh extractSurface(bool useMask = true) const;  // only tests turn the mask off
 
     // Only for tests: use these blocks instead, change a block's values, or always use a corner's finest value.

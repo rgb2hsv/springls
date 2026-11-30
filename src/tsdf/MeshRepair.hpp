@@ -18,14 +18,18 @@ struct TriMesh {
 struct RepairReport {
     size_t piecesRemoved = 0, trianglesRemoved = 0;
     size_t verticesCopied = 0;  // extra copies made
+    size_t edgesSplit = 0;      // given a vertex in the middle, as copies weren't enough to separate them
 };
 
 // Removes pieces (connected by edges) with fewer than minPieceTriangles triangles. Then copies vertices so that
-// every edge has at most two faces and every vertex has one fan of them. Copies move slightly apart, towards their
-// own faces, without flipping any. Throws std::runtime_error if float positions are too far apart for that.
+// every edge has at most two faces and every vertex has one fan of them. If two surfaces share an edge and are also
+// connected around both its ends, one of them gets a vertex in the middle of its edge instead. Copies and new
+// vertices move slightly, towards their own faces, without flipping any. Throws std::runtime_error if float positions are too far apart for that.
 RepairReport repairMesh(TriMesh &mesh, int minPieceTriangles);
 
-// The positions of edges with one face, each with its smaller end first. Sorted, so meshes can be compared.
+// The positions of open edges, each with its smaller end first. Sorted, so meshes can be compared. An edge is open
+// if its faces don't use it equally often in each direction. Just counting them would be wrong when a coarser level has
+// another, closed edge between the same two vertices.
 using EdgePosition = std::array<std::array<float, 3>, 2>;
 std::vector<EdgePosition> openEdges(const TriMesh &mesh);
 }  // namespace springls::tsdf

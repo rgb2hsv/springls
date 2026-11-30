@@ -105,7 +105,7 @@ bool writeReport(std::ostream &out, const Arguments &a, const tsdf::Result &resu
     for (const auto &[h, count] : r.blocksByWidth) out << "  " << h << ": " << count << "\n";
     out << "Blocks replaced by coarser ones: " << r.replacedBlocks << "\nPatches with wider voxels, to limit the levels: " << r.raisedPatches << "\n\n";
     out << "TSDF triangles: " << r.tsdfTriangles << " (removed " << r.piecesRemoved << " small pieces with " << r.trianglesRemoved << " triangles, and copied "
-        << r.verticesCopied << " vertices)\nWhole meshlet levels:";
+        << r.verticesCopied << " vertices and split " << r.edgesSplit << " edges)\nWhole meshlet levels:";
     for (size_t n : r.trianglesByLevel) out << " " << n;
     std::vector<size_t> used(r.trianglesByLevel.size(), 0);
     for (const tsdf::Triangle &t : result.triangles) used[static_cast<size_t>(t.level)]++;
@@ -118,7 +118,8 @@ bool writeReport(std::ostream &out, const Arguments &a, const tsdf::Result &resu
         if (m > 0) medians.push_back(m);
     }
     std::sort(medians.begin(), medians.end());
-    out << "Median triangle area in pixels: " << r.chosenSize << " (wanted " << a.settings.triangleArea << ", closest " << r.wantedSize << ")\n";
+    out << "Median triangle area in pixels: " << r.chosenSize << " (target " << a.settings.triangleArea << ", closest " << r.sizeWithoutMinimum
+        << " without the minimum area, " << r.wantedSize << " with it after " << r.minimumPasses << " more passes)\n";
     if (!medians.empty()) {
         const auto at = [&](double share) { return medians[static_cast<size_t>(share * static_cast<double>(medians.size() - 1))]; };
         out << "Each view's median: 10% " << at(0.1) << ", 50% " << at(0.5) << ", 90% " << at(0.9) << " (90% / 10% = " << at(0.9) / at(0.1) << ")\n";

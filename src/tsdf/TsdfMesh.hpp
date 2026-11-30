@@ -71,8 +71,11 @@ struct Report {
     size_t tsdfTriangles = 0;                              // before meshlets
     size_t replacedBlocks = 0, raisedPatches = 0;
     size_t patchesUnderMinimum = 0;  // in cells that are too narrow, which is always a bug
-    size_t piecesRemoved = 0, trianglesRemoved = 0, verticesCopied = 0;  // by the mesh repair
-    size_t groupsLowered = 0;
+    size_t piecesRemoved = 0, trianglesRemoved = 0, verticesCopied = 0, edgesSplit = 0;  // by the mesh repair
+    // The minimum area can make regions coarser than the target. This is the closest size to the target without it, how
+    // many more times the levels had to be chosen, and how many groups it changed.
+    double sizeWithoutMinimum = 0;
+    size_t minimumPasses = 0, groupsLowered = 0;
     size_t smallPiecesRemoved = 0;  // with every triangle under the minimum area
     size_t smallTrianglesKept = 0;  // others under the minimum area
     size_t degenerateLeftOut = 0;   // too thin, or not finite

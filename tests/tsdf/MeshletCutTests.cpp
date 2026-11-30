@@ -280,17 +280,20 @@ TEST(cut_minimum_applies_to_whole_mesh)
     // 30 of region 0's are small. That's 3% of it, but only 0.75% of the mesh, so nothing changes.
     CutChoice cut = chooseCutWithMinimum(levels, sizes, {30, 0, 0, 0, 0, 0, 0}, 0.01, 3, 0, size, lowered);
     CHECK(cut.regions == (std::vector<int>{0, 1, 3, 4}) && lowered == 0);
+    CHECK(cut.minimumPasses == 0 && cut.sizeWithoutMinimum == 3 && cut.size == 3);
     // Exactly 1% is allowed.
     cut = chooseCutWithMinimum(levels, sizes, {30, 0, 0, 10, 0, 0, 0}, 0.01, 3, 0, size, lowered);
     CHECK(cut.regions == (std::vector<int>{0, 1, 3, 4}) && lowered == 0);
     // Over it, only the worst region's group changes. B has some small ones too, but keeps its level.
     cut = chooseCutWithMinimum(levels, sizes, {60, 0, 0, 15, 0, 0, 0}, 0.01, 3, 0, size, lowered);
     CHECK(cut.regions == (std::vector<int>{2, 3, 4}) && lowered == 1);
+    CHECK(cut.minimumPasses == 1 && cut.sizeWithoutMinimum == 3 && cut.size == 5);
     // If that still isn't enough, more change.
     cut = chooseCutWithMinimum(levels, sizes, {60, 0, 0, 50, 0, 0, 0}, 0.01, 3, 0, size, lowered);
     CHECK(cut.regions == (std::vector<int>{2, 5}) && lowered == 2);
     cut = chooseCutWithMinimum(levels, sizes, {60, 0, 30, 0, 0, 0, 0}, 0.01, 3, 0, size, lowered);
     CHECK(cut.regions == std::vector<int>{6});
+    CHECK(cut.minimumPasses == 2 && cut.sizeWithoutMinimum == 3 && cut.size == 60 && cut.wantedSize == 60);
     // It stops if the top level has too many as well.
     cut = chooseCutWithMinimum(levels, sizes, {60, 0, 30, 0, 0, 0, 50}, 0.01, 3, 0, size, lowered);
     CHECK(cut.regions == std::vector<int>{6});

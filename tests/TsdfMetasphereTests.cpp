@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -378,4 +379,29 @@ TEST(metasphere_defaults_to_half)
         }
     }
     CHECK(kept > 1000 && inRemovedHalf == 0);
+}
+
+TEST(metasphere_half_ball_reconstructs)
+{
+    // The whole process on an open surface, checked by the example's own code. The limits about triangle sizes and
+    // coverage depend on the scene, so they're left out.
+    const Ball mesh = ball(5, 5, kCentre);
+    SyntheticOptions options;
+    options.views = 40;
+    const SyntheticScene scene = makeScene(mesh.vertices, mesh.triangles, options);
+    const tsdf::Result result = tsdf::buildTsdfMesh(scene.cameras, [&](size_t view) { return scene.images[view]; }, {}, tsdf::Settings(), true);
+    const std::vector<Limit> limits = evaluate(mesh.vertices, mesh.triangles, scene, result, options);
+    size_t checked = 0;
+    for (const char *name : {"cracks", "open edges", "inside the hole", "voxels under 2 pixels", "facing inward", "mesh is within"}) {
+        for (const Limit &l : limits) {
+            if (l.name.find(name) == std::string::npos) continue;
+            if (!l.passed) std::printf("%s: %g, limit %g\n", l.name.c_str(), l.value, l.limit);
+            CHECK(l.passed);
+            checked++;
+        }
+    }
+    CHECK(checked >= 9);
+    std::set<int> levels;
+    for (const tsdf::Triangle &t : result.triangles) levels.insert(t.level);
+    CHECK(levels.size() >= 2);  // so it has borders between levels
 }

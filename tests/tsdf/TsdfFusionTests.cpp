@@ -331,7 +331,7 @@ TEST(tsdf_fusion_ignores_thread_count)
     CHECK(grids[0].blocks().size() == grids[1].blocks().size() && grids[0].updatedBlocks() > 100);
     for (size_t i = 0; i < std::min(grids[0].blocks().size(), grids[1].blocks().size()); i++) {
         const auto &a = grids[0].blocks()[i], &b = grids[1].blocks()[i];
-        CHECK(a.key == b.key && a.distance == b.distance && a.weight == b.weight);
+        CHECK(a.key == b.key && a.distance == b.distance && a.weight == b.weight && a.facing == b.facing);
     }
 #endif
 }

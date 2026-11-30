@@ -211,11 +211,14 @@ void TsdfGrid3D::integrate(const DepthMap &map)
                     if (block.weight.empty()) {
                         block.distance.assign(kNodeCount, 0.0f);
                         block.weight.assign(kNodeCount, 0.0f);
+                        block.facing.assign(kNodeCount, Vec3::Zero());
                     }
                     const size_t node = static_cast<size_t>((k * kBlockNodes + j) * kBlockNodes + i);
                     const double before = block.weight[node];
                     block.distance[node] = static_cast<float>((before * block.distance[node] + weight * distance) / (before + weight));
                     block.weight[node] = static_cast<float>(before + weight);
+                    // On thin objects, the nearer side's normals count more, so both sides are kept.
+                    block.facing[node] += (weight * (1 - std::abs(distance) / (kFront * h)) * sample->normal).cast<float>();
                 }
             }
         }
@@ -291,7 +294,9 @@ void TsdfGrid3D::synchronize(bool alwaysUseFinest)
     // level it's the first block's. Only read the values here, so the order of the blocks doesn't matter.
     struct Value {
         float distance, weight;
+        Vec3 facing;
     };
+    const auto facingAt = [](const Block &block, int node) { return block.facing.empty() ? Vec3(Vec3::Zero()) : block.facing[node]; };
     std::vector<std::vector<Value>> shared(mBlocks.size());
     SPRINGLS_OMP(omp parallel for schedule(dynamic, 16))
     for (int64_t b = 0; b < count; b++) {
@@ -307,8 +312,10 @@ void TsdfGrid3D::synchronize(bool alwaysUseFinest)
                 best = other;
                 bestNode = node;
             });
-            shared[b][n] = {0, 0};
-            if (bestNode >= 0 && isValid(mBlocks[best], bestNode)) shared[b][n] = {mBlocks[best].distance[bestNode], mBlocks[best].weight[bestNode]};
+            shared[b][n] = {0, 0, Vec3::Zero()};
+            if (bestNode >= 0 && isValid(mBlocks[best], bestNode)) {
+                shared[b][n] = {mBlocks[best].distance[bestNode], mBlocks[best].weight[bestNode], facingAt(mBlocks[best], bestNode)};
+            }
         }
     }
     SPRINGLS_OMP(omp parallel for schedule(dynamic, 16))
@@ -322,6 +329,7 @@ void TsdfGrid3D::synchronize(bool alwaysUseFinest)
             const int node = nodeIndex(border[n][0], border[n][1], border[n][2]);
             block.distance[node] = shared[b][n].distance;
             block.weight[node] = shared[b][n].weight;
+            if (!block.facing.empty()) block.facing[node] = shared[b][n].facing;
         }
     }
     shared.clear();
@@ -350,6 +358,7 @@ void TsdfGrid3D::synchronize(bool alwaysUseFinest)
                 if (!isExtra) continue;
                 // The 2 or 4 coarser corners around it.
                 double distance = 0, weight = 0;
+                Vec3 facing = Vec3::Zero();
                 int found = 0, wanted = 1;
                 for (int a = 0; a < 3; a++) wanted *= position[a] % (2 * size) != 0 ? 2 : 1;
                 for (int n = 0; n < 8 && coarser >= 0; n++) {
@@ -364,11 +373,13 @@ void TsdfGrid3D::synchronize(bool alwaysUseFinest)
                     if (node < 0 || mBlocks[coarser].weight[node] < kMinWeight) continue;
                     distance += mBlocks[coarser].distance[node];
                     weight += mBlocks[coarser].weight[node];
+                    facing += facingAt(mBlocks[coarser], node);
                     found++;
                 }
                 const int node = nodeIndex(i, j, k);
                 block.distance[node] = found == wanted ? static_cast<float>(distance / wanted) : 0.0f;
                 block.weight[node] = found == wanted ? static_cast<float>(weight / wanted) : 0.0f;
+                if (!block.facing.empty()) block.facing[node] = facing;
             }
         }
         last = first;
@@ -395,6 +406,16 @@ TriMesh TsdfGrid3D::extractSurface(bool useMask) const
             if (block.weight[node] < kMinWeight) return false;
         }
         return true;
+    };
+    // How the distance changes across a cell.
+    const auto gradientOf = [&](const Cell &cell) {
+        const Block &block = mBlocks[cell.block];
+        Vec3d gradient = Vec3d::Zero();
+        for (int n = 0; n < 8; n++) {
+            const double distance = block.distance[nodeIndex(cell.index[0] + (n & 1), cell.index[1] + (n >> 1 & 1), cell.index[2] + (n >> 2 & 1))];
+            gradient += distance * Vec3d(n & 1 ? 1 : -1, n >> 1 & 1 ? 1 : -1, n >> 2 & 1 ? 1 : -1);
+        }
+        return Vec3d(gradient / (4 * block.h));
     };
     const int64_t count = static_cast<int64_t>(mBlocks.size());
     std::vector<std::vector<Edge>> blockEdges(mBlocks.size());
@@ -445,7 +466,16 @@ TriMesh TsdfGrid3D::extractSurface(bool useMask) const
                             valid = isValidCell(cell);
                         }
                         // The first block of this size around the edge adds it.
-                        if (valid && owner == b) blockEdges[b].push_back(edge);
+                        if (!valid || owner != b) continue;
+                        if (useMask && !block.facing.empty()) {
+                            // Distances should go up in the direction the measured surfaces face. In false layers, they
+                            // go down. Faces' own normals can't show this, as small ones can fold over on real
+                            // surfaces.
+                            Vec3d gradient = Vec3d::Zero();
+                            for (const Cell &cell : edge.cells) gradient += gradientOf(cell);
+                            if (gradient.dot((block.facing[n0] + block.facing[n1]).cast<double>()) < 0) continue;
+                        }
+                        blockEdges[b].push_back(edge);
                     }
                 }
             }
@@ -538,6 +568,7 @@ void TsdfGrid3D::freeValues()
     for (Block &block : mBlocks) {
         std::vector<float>().swap(block.distance);
         std::vector<float>().swap(block.weight);
+        std::vector<Vec3>().swap(block.facing);
     }
 }
 

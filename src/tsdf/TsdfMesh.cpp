@@ -124,6 +124,7 @@ Result buildTsdfMesh(const std::vector<DepthCamera> &cameras, const LoadDepth &l
     report.piecesRemoved = repair.piecesRemoved;
     report.trianglesRemoved = repair.trianglesRemoved;
     report.verticesCopied = repair.verticesCopied;
+    report.edgesSplit = repair.edgesSplit;
     report.tsdfTriangles = mesh.triangles.size();
     if (mesh.triangles.empty()) {
         throw std::runtime_error("Every piece of the TSDF mesh has fewer than " + std::to_string(settings.minPieceTriangles) + " triangles");
@@ -224,6 +225,8 @@ Result buildTsdfMesh(const std::vector<DepthCamera> &cameras, const LoadDepth &l
                                                   report.groupsLowered);
     report.chosenSize = choice.size;
     report.wantedSize = choice.wantedSize;
+    report.sizeWithoutMinimum = choice.sizeWithoutMinimum;
+    report.minimumPasses = choice.minimumPasses;
 
     // Remove pieces with only small triangles, and triangles that can't be used.
     std::vector<size_t> chosen;
