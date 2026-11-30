@@ -15,6 +15,7 @@ option(SPRINGLS_USE_OPENMP "Parallelize with OpenMP when available" ON)
 option(SPRINGLS_BUILD_GUI "Build the GUI (GLFW + OpenGL 3 + Dear ImGui + NanoVG)" ON)
 option(SPRINGLS_BUILD_EXAMPLES "Build toybox and one program per implemented configuration (enright-2d-springls, ..., mesh-3d-dweave)" ON)
 option(SPRINGLS_BUILD_TESTS "Build the unit tests" ON)
+option(SPRINGLS_TSDF_ONLY "Only build the adaptive TSDF library (springls_tsdf) and its tests" OFF)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 	add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wno-unused-parameter>")
@@ -39,6 +40,7 @@ set(SPRINGLS_EIGEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/eigen)
 if(NOT EXISTS ${SPRINGLS_EIGEN_DIR}/Eigen/Core)
 	message(FATAL_ERROR "Eigen not found in external/eigen. Run 'git submodule update --init external/eigen'.")
 endif()
+if(NOT SPRINGLS_TSDF_ONLY)
 # kdtree-cpp (header only, from the submodule): its BoxTree locates the nearest triangle in MeshDistance3D. Only its
 # headers are used; its own CMake project (tests that fetch GoogleTest) is not added.
 set(SPRINGLS_KDTREE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/kdtree-cpp/src)
@@ -67,6 +69,7 @@ set(TINYVDB_THREAD_BACKEND NONE CACHE STRING "" FORCE)  # its task pool is not u
 # Portable binaries: no AVX2 / F16C requirement.
 set(TINYVDB_SIMD OFF CACHE BOOL "" FORCE)
 add_subdirectory(${SPRINGLS_TINYVDB_DIR} ${CMAKE_BINARY_DIR}/tinyvdb EXCLUDE_FROM_ALL)
+endif()
 
 add_library(springls_eigen INTERFACE)
 target_include_directories(springls_eigen SYSTEM INTERFACE ${SPRINGLS_EIGEN_DIR})
@@ -85,12 +88,63 @@ add_subdirectory(${SPRINGLS_MOPT_DIR} ${CMAKE_BINARY_DIR}/meshlet-optimizer EXCL
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 	target_compile_options(mopt_core PRIVATE -w)  # third-party; GCC 15 raises a -Wfree-nonheap-object false positive in it
 endif()
+
+# ------------------------------------------------------------------------------------------------
+# Adaptive TSDF (src/tsdf): depth maps to a mesh. It only uses src/core's headers and meshlet-optimizer, so other
+# projects can build it alone with SPRINGLS_TSDF_ONLY. Nothing else in springls uses it.
+# ------------------------------------------------------------------------------------------------
+# Only springls_tsdf_mopt sees meshlet-optimizer's headers, as with springls_lod.
+file(GLOB SPRINGLS_TSDF_MOPT_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/tsdf/mopt/*.cpp)
+file(GLOB SPRINGLS_TSDF_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/tsdf/*.cpp)
+add_library(springls_tsdf STATIC ${SPRINGLS_TSDF_SOURCES})
+target_include_directories(springls_tsdf PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(springls_tsdf PRIVATE springls_eigen)
+if(SPRINGLS_TSDF_MOPT_SOURCES)
+	add_library(springls_tsdf_mopt STATIC ${SPRINGLS_TSDF_MOPT_SOURCES})
+	target_include_directories(springls_tsdf_mopt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+	target_link_libraries(springls_tsdf_mopt PRIVATE mopt_core springls_eigen)
+	target_link_libraries(springls_tsdf PRIVATE springls_tsdf_mopt)
+	target_link_libraries(springls_tsdf_mopt PRIVATE springls_tsdf)  # they use each other's mesh helpers
+endif()
+set(SPRINGLS_TSDF_OPENMP OFF)
+if(SPRINGLS_USE_OPENMP)
+	if(MSVC AND NOT DEFINED OpenMP_RUNTIME_MSVC)
+		set(OpenMP_RUNTIME_MSVC llvm)
+	endif()
+	find_package(OpenMP COMPONENTS CXX)
+	if(OpenMP_CXX_FOUND)
+		set(SPRINGLS_TSDF_OPENMP ON)
+		target_link_libraries(springls_tsdf PRIVATE OpenMP::OpenMP_CXX)
+		target_compile_definitions(springls_tsdf PRIVATE SPRINGLS_OPENMP)
+	endif()
+endif()
+if(SPRINGLS_BUILD_TESTS)
+	enable_testing()
+	# The public header has to work without Eigen or C++20.
+	add_library(springls_tsdf_cxx17 OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/tests/tsdf/PublicHeaderCxx17.cpp)
+	target_include_directories(springls_tsdf_cxx17 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+	set_target_properties(springls_tsdf_cxx17 PROPERTIES CXX_STANDARD 17)
+	file(GLOB SPRINGLS_TSDF_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/tsdf/*Tests.cpp)
+	add_executable(springls-tsdf-tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/main.cpp ${SPRINGLS_TSDF_TEST_SOURCES})
+	target_link_libraries(springls-tsdf-tests PRIVATE springls_tsdf springls_eigen)
+	if(SPRINGLS_TSDF_OPENMP)
+		target_link_libraries(springls-tsdf-tests PRIVATE OpenMP::OpenMP_CXX)
+		target_compile_definitions(springls-tsdf-tests PRIVATE SPRINGLS_OPENMP)
+	endif()
+	add_dependencies(springls-tsdf-tests springls_tsdf_cxx17)
+	add_test(NAME springls-tsdf-tests COMMAND springls-tsdf-tests)
+endif()
+if(SPRINGLS_TSDF_ONLY)
+	return()
+endif()
+
 file(GLOB SPRINGLS_LOD_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/lod/mopt/*.cpp)
 add_library(springls_lod STATIC ${SPRINGLS_LOD_SOURCES})
 target_include_directories(springls_lod PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(springls_lod PRIVATE mopt_core springls_eigen)
 
 file(GLOB SPRINGLS_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*/*.cpp)
+list(FILTER SPRINGLS_SOURCES EXCLUDE REGEX "/src/tsdf/")  # built as springls_tsdf
 add_library(springls STATIC ${SPRINGLS_SOURCES})
 target_include_directories(springls PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # cereal (header only, from the submodule) writes checkpoints; only the library's sources use it.
