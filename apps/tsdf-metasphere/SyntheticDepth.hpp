@@ -1,5 +1,5 @@
 #pragma once
-// Makes depth maps of a closed mesh, seen from cameras all around it.
+// Makes depth maps of a closed mesh, or half of it by default, seen from cameras all around it.
 #include <core/Common3D.hpp>
 #include <tsdf/TsdfMesh.hpp>
 
@@ -15,7 +15,9 @@ struct SyntheticOptions {
     int views = 96, width = 320, height = 240;
     double near = 2.2, far = 6;  // distances on the +x and -x sides, compared with the mesh's radius
     double noise = 0.5;          // standard deviation of the depth errors, in footprints
-    double holeDegrees = 0;      // removes depth this far around +z, as seen from the centre
+    // Removes depth this far around +z, as seen from the centre. 90 removes the +z half, so the surface is open. 0
+    // keeps it all.
+    double holeDegrees = 90;
     uint64_t seed = 42;
 };
 // Throws std::invalid_argument if an option is out of range.
@@ -29,6 +31,8 @@ struct SyntheticScene {
     // Without noise. These are 0 wherever the images were, before the noise was added.
     std::vector<std::vector<float>> exactDepths;
 };
+// How far inside the removed part a point is, along the surface. It's negative outside it.
+double insideHole(const Vec3d &p, const Vec3d &centre, double degrees);
 SyntheticScene makeScene(const Points3 &vertices, const Triangles &triangles, const SyntheticOptions &options);
 
 // A camera that looks from `eye` to `target`.

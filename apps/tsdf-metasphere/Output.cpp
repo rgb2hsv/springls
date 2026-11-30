@@ -112,16 +112,22 @@ void writeColouredPly(const std::filesystem::path &file, const std::vector<tsdf:
 }
 
 void writeComparisonPng(const std::filesystem::path &file, const Points3 &vertices, const Triangles &triangles, const SyntheticScene &scene,
-                        const tsdf::Result &result, int panelSize)
+                        const tsdf::Result &result, double holeDegrees, int panelSize)
 {
-    const int width = 3 * panelSize, height = 2 * panelSize;
+    const int rows = holeDegrees > 0 ? 3 : 2;
+    const int width = 3 * panelSize, height = rows * panelSize;
     std::vector<uint8_t> rgb(3 * static_cast<size_t>(width) * static_cast<size_t>(height), 24);
     const auto byDistance = [&](const tsdf::DepthCamera &a, const tsdf::DepthCamera &b) { return (centreOf(a) - scene.centre).norm() < (centreOf(b) - scene.centre).norm(); };
     const auto [nearest, farthest] = std::minmax_element(scene.cameras.begin(), scene.cameras.end(), byDistance);
     for (int column = 0; column < 3; column++) {
         Points3 points = vertices;
         Triangles faces = triangles;
-        std::vector<Colour> colours(triangles.size(), Colour{200, 200, 200});
+        if (holeDegrees > 0) {
+            std::erase_if(faces, [&](const std::array<uint32_t, 3> &t) {
+                return insideHole((vertices[t[0]] + vertices[t[1]] + vertices[t[2]]).cast<double>() / 3, scene.centre, holeDegrees) > 0;
+            });
+        }
+        std::vector<Colour> colours(faces.size(), Colour{200, 200, 200});
         if (column > 0) {
             points.clear();
             faces.clear();
@@ -133,8 +139,9 @@ void writeComparisonPng(const std::filesystem::path &file, const Points3 &vertic
                 colours.push_back(column == 1 ? widthColour(t.h) : levelColour(t.level));
             }
         }
-        for (int row = 0; row < 2; row++) {
-            const Vec3d eye = centreOf(row == 0 ? *nearest : *farthest);
+        for (int row = 0; row < rows; row++) {
+            const Vec3d above = scene.centre + 3 * scene.radius * Vec3d(0.5, 0.3, 1).normalized();
+            const Vec3d eye = row == 2 ? above : centreOf(row == 0 ? *nearest : *farthest);
             const double halfAngle = std::asin(scene.radius / (eye - scene.centre).norm());
             const tsdf::DepthCamera camera = cameraAt(eye, scene.centre, panelSize, panelSize, 0.5 * (panelSize - 1) / (1.05 * std::tan(halfAngle)));
             drawPanel(rgb, width, column * panelSize, row * panelSize, camera, points, faces, colours);

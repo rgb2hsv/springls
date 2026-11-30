@@ -115,6 +115,14 @@ Raster rasterize(const DepthCamera &camera, const Points3 &vertices, const Trian
     return raster;
 }
 
+double insideHole(const Vec3d &p, const Vec3d &centre, double degrees)
+{
+    const Vec3d offset = p - centre;
+    const double distance = offset.norm();
+    if (!(distance > 0)) return 0;
+    return (degrees * kPiD / 180 - std::acos(std::clamp(offset.z() / distance, -1.0, 1.0))) * distance;
+}
+
 SyntheticScene makeScene(const Points3 &vertices, const Triangles &triangles, const SyntheticOptions &options)
 {
     checkOptions(options);

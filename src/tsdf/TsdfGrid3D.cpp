@@ -196,6 +196,12 @@ void TsdfGrid3D::integrate(const DepthMap &map)
                     // The distance along the ray, then perpendicular to the surface.
                     const double distance = (sample->depth - z) * Vec3d(x, y, 1).norm() * sample->cosine;
                     if (distance > kFront * h || distance < -kBack * h) continue;
+                    // The distance is to the closest point on the surface, so that has to be measured too. From an
+                    // angle, the ray to a corner past the surface's edge can still hit the surface, which would
+                    // add false surface there.
+                    const Vec3d closest = p - distance * sample->normal;
+                    const double closestZ = forward.dot(closest);
+                    if (!(closestZ > 0) || !map.sample(right.dot(closest) / closestZ * c.fx + c.cx, down.dot(closest) / closestZ * c.fy + c.cy)) continue;
                     const double rear = std::min(1.0, kBack + distance / h);  // from 1 at -2 h to 0 at -3 h
                     // Don't reduce this for views with small pixels compared with h. They're the most accurate, and
                     // in coarse blocks that only they see, the total would be too small and leave holes.

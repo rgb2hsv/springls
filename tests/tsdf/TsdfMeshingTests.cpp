@@ -321,6 +321,38 @@ TEST(tsdf_near_views_fill_coarse_blocks)
     }
 }
 
+TEST(tsdf_surface_stops_at_open_edges)
+{
+    // Half a plane, where x < 0.1, seen at up to 70 degrees. From an angle, rays to points past its edge can still
+    // hit it. The surface isn't measured there, so it mustn't reach past the edge, but it should nearly get to it.
+    // A far view makes the voxels 1 wide, with the plane through their middles. Most views' pixels are much smaller,
+    // so their rays reach well past the edge, and the lower weights beside missing pixels don't hide it.
+    const Surface plane = planeSurface(Vec3d(0, 0, 0.5), Vec3d(0, 0, 1));
+    const Surface half = [&](const Vec3d &origin, const Vec3d &ray) -> std::optional<double> {
+        const auto depth = plane(origin, ray);
+        if (!depth || (origin + *depth * ray).x() > 0.1) return std::nullopt;
+        return depth;
+    };
+    std::vector<DepthMap> views{renderMap(lookAt(Vec3d(0, 0, 40), Vec3d(0, 0, 0), 100, 100, 100), half)};
+    for (const double degrees : {-70.0, -50.0, -25.0, 0.0, 25.0, 50.0, 70.0}) {
+        for (const double y : {-0.6, 0.0, 0.6}) {
+            const double a = degrees * kPiD / 180;
+            views.push_back(renderMap(lookAt(Vec3d(20 * std::sin(a), y, 20 * std::cos(a)), Vec3d(-1, y, 0.5), 400, 400, 400), half));
+        }
+    }
+    TsdfGrid3D grid = fuse(views);
+    grid.synchronize();
+    const TriMesh mesh = grid.extractSurface();
+    size_t past = 0, offPlane = 0;
+    for (size_t v = 0; v < mesh.vertexes.size(); v++) {
+        past += mesh.vertexes[v].x() > 0.1f;
+        offPlane += std::abs(mesh.vertexes[v].z() - 0.5f) > 0.25f * mesh.vertexScales[v];
+    }
+    const double h = *grid.cellWidth(Vec3d(0, 0, 0.5));
+    CHECK(h == 1 && mesh.triangles.size() > 100 && past == 0 && offPlane == 0);
+    for (double y = -1; y <= 1; y += 0.19) CHECK(crossings(mesh, Vec3d(0.1 - 2.5 * h, y + 0.0071, 50), Vec3d(0, 0, -1), true) == 1);
+}
+
 TEST(tsdf_slanted_views_have_no_holes)
 {
     for (const double degrees : {0.0, 45.0, 75.0, 81.0}) {

@@ -16,7 +16,9 @@ Colour levelColour(int level);
 void writeDepthPng(const std::filesystem::path &file, const tsdf::DepthCamera &camera, const std::vector<float> &depth);
 void writeColouredPly(const std::filesystem::path &file, const std::vector<tsdf::Triangle> &triangles, const std::vector<Colour> &colours);
 // The input, the TSDF mesh coloured by voxel width, and the meshlet mesh coloured by level, with their edges. The
-// top row is from the nearest camera's position, and the bottom row is from the farthest's. Each fills its panel.
+// first two rows are from the nearest and farthest cameras' positions. If part of the surface was removed, a third looks
+// into the opening, and the input doesn't have that part either. Each row fills its panels. Triangles that face away
+// are red, so the inside is too, where the opening shows it.
 void writeComparisonPng(const std::filesystem::path &file, const Points3 &vertices, const Triangles &triangles, const SyntheticScene &scene,
-                        const tsdf::Result &result, int panelSize = 900);
+                        const tsdf::Result &result, double holeDegrees, int panelSize = 900);
 }  // namespace springls::tsdf_example

@@ -103,14 +103,6 @@ double distance95(const std::vector<Triangle> &list, const TriangleTree3D &input
     return *at;
 }
 
-// How far inside the removed patch a point is, along the surface. It's negative outside it.
-double insideHole(const Vec3d &p, const SyntheticScene &scene, double degrees)
-{
-    const Vec3d offset = p - scene.centre;
-    const double angle = std::acos(std::clamp(offset.z() / offset.norm(), -1.0, 1.0));
-    return (degrees * kPiD / 180 - angle) * offset.norm();
-}
-
 // Edges that only one triangle has, smaller end first.
 using Edge = std::array<std::array<float, 3>, 2>;
 std::vector<Edge> singleEdges(const std::vector<Triangle> &list)
@@ -126,11 +118,11 @@ std::vector<Edge> singleEdges(const std::vector<Triangle> &list)
     return single;
 }
 
-// Single edges in the final mesh that aren't along others, and weren't open in the TSDF mesh. Levels can meet with
-// one longer edge beside several shorter ones.
-size_t countCracks(const tsdf::Result &result)
+// The final mesh's open edges: single ones that aren't along others. Levels can meet with one longer edge beside
+// several shorter ones.
+std::vector<Edge> finalOpenEdges(const tsdf::Result &result)
 {
-    const std::vector<Edge> edges = singleEdges(result.triangles), open = singleEdges(result.tsdfTriangles);
+    const std::vector<Edge> edges = singleEdges(result.triangles);
     double total = 0;
     for (const Triangle &t : result.triangles) {
         for (int k = 0; k < 3; k++) total += distance(toVec(t.v[k]), toVec(t.v[(k + 1) % 3]));
@@ -139,18 +131,17 @@ size_t countCracks(const tsdf::Result &result)
     TriangleTree3D tree;
     for (size_t i = 0; i < edges.size(); i++) tree.append(toVec(edges[i][0]), toVec(edges[i][1]), toVec(edges[i][1]), static_cast<int>(i));
     tree.finish();
-    size_t cracks = 0;
+    std::vector<Edge> open;
     for (size_t i = 0; i < edges.size(); i++) {
-        if (std::binary_search(open.begin(), open.end(), edges[i])) continue;
         bool covered = true;
         for (const float s : {0.1f, 0.3f, 0.5f, 0.7f, 0.9f}) {
             bool found = false;
             tree.forEachWithin((1 - s) * toVec(edges[i][0]) + s * toVec(edges[i][1]), tolerance, [&](int other, const Vec3 &, float) { found |= other != static_cast<int>(i); });
             covered &= found;
         }
-        cracks += !covered;
+        if (!covered) open.push_back(edges[i]);
     }
-    return cracks;
+    return open;
 }
 }  // namespace
 
@@ -204,7 +195,7 @@ std::vector<Limit> evaluate(const Points3 &vertices, const Triangles &triangles,
     SPRINGLS_OMP(omp parallel for schedule(dynamic, 64) reduction(+ : visible, nearTsdf, nearFinal))
     for (int64_t i = 0; i < static_cast<int64_t>(vertices.size()); i++) {
         const Vec3d p = vertices[i].cast<double>(), normal = normals[i].normalized();
-        if (options.holeDegrees > 0 && insideHole(p, scene, options.holeDegrees) >= 0) continue;
+        if (options.holeDegrees > 0 && insideHole(p, scene.centre, options.holeDegrees) >= 0) continue;
         bool seen = false;
         for (size_t view = 0; view < views && !seen; view++) {
             const DepthCamera &camera = scene.cameras[view];
@@ -253,15 +244,29 @@ std::vector<Limit> evaluate(const Points3 &vertices, const Triangles &triangles,
     }
     add("share of triangles under 1 pixel", sized == 0 ? 1.0 : static_cast<double>(small) / static_cast<double>(sized), 0.01, false);
     add("share of triangles facing inward", finalCount == 0 ? 1.0 : static_cast<double>(inward) / static_cast<double>(finalCount), 0.001, false);
-    add("cracks, or changed open edges", static_cast<double>(countCracks(result)), 0, false);
+    const std::vector<Edge> tsdfOpen = singleEdges(result.tsdfTriangles), finalOpen = finalOpenEdges(result);
+    const auto missingFrom = [](const std::vector<Edge> &edges, const std::vector<Edge> &from) {
+        return static_cast<double>(std::count_if(edges.begin(), edges.end(), [&](const Edge &e) { return !std::binary_search(from.begin(), from.end(), e); }));
+    };
+    add("cracks, or open edges added to the meshlet mesh", missingFrom(finalOpen, tsdfOpen), 0, false);
+    add("open edges missing from the meshlet mesh", missingFrom(tsdfOpen, finalOpen), 0, false);
 
     if (options.holeDegrees > 0) {
         size_t inside = 0;
         for (const auto *list : {&result.tsdfTriangles, &result.triangles}) {
-            for (const Triangle &t : *list) inside += insideHole(centreOf(t), scene, options.holeDegrees) > t.h;
+            for (const Triangle &t : *list) inside += insideHole(centreOf(t), scene.centre, options.holeDegrees) > t.h;
         }
         add("triangles more than 1 voxel inside the hole", static_cast<double>(inside), 0, false);
-        add("open edges", static_cast<double>(singleEdges(result.tsdfTriangles).size()), 1, true);
+        add("open edges", static_cast<double>(tsdfOpen.size()), 1, true);
+        // The surface should only be open where it was cut, so this finds holes anywhere else.
+        size_t elsewhere = 0;
+        for (const Edge &e : tsdfOpen) {
+            const Vec3 middle = 0.5f * (toVec(e[0]) + toVec(e[1]));
+            const auto hit = tsdfTree.nearest(middle);
+            elsewhere += !hit || std::abs(insideHole(middle.cast<double>(), scene.centre, options.holeDegrees)) >
+                                     3 * result.tsdfTriangles[static_cast<size_t>(hit->id)].h;
+        }
+        add("TSDF mesh's open edges more than 3 voxels from the cut", static_cast<double>(elsewhere), 0, false);
     }
     return limits;
 }

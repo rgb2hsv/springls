@@ -55,6 +55,7 @@ SyntheticOptions smallOptions()
     options.width = 80;
     options.height = 60;
     options.noise = 0;
+    options.holeDegrees = 0;  // a closed surface
     return options;
 }
 
@@ -336,4 +337,45 @@ TEST(metasphere_evaluation_finds_errors)
     for (const Limit &l : holeLimits) {
         if (!l.passed) std::printf("with a hole: %s: %g, limit %g\n", l.name.c_str(), l.value, l.limit);
     }
+    const auto checkOpen = [&](const std::string &name, const std::function<void(tsdf::Result &)> &change) {
+        tsdf::Result result = open;
+        change(result);
+        const bool found = fails(evaluate(mesh.vertices, mesh.triangles, holed, result, withHole), name);
+        if (!found) std::printf("not found: %s\n", name.c_str());
+        CHECK(found);
+    };
+    // A hole on the far side from the cut, of one triangle.
+    const auto removeOne = [](std::vector<tsdf::Triangle> &list) {
+        const auto lowest = std::min_element(list.begin(), list.end(), [](const tsdf::Triangle &a, const tsdf::Triangle &b) { return a.v[0][2] < b.v[0][2]; });
+        list.erase(lowest);
+    };
+    checkOpen("TSDF mesh's open edges more than 3 voxels", [&](tsdf::Result &r) { both(r, removeOne); });
+    checkOpen("cracks", [&](tsdf::Result &r) { removeOne(r.triangles); });
+    checkOpen("open edges missing from the meshlet mesh", [&](tsdf::Result &r) { removeOne(r.tsdfTriangles); });
+    checkOpen("open edges missing from the meshlet mesh", [&](tsdf::Result &r) { r.triangles = perfect.triangles; });
+    checkOpen("open edges", [&](tsdf::Result &r) { r = perfect; });
+}
+
+TEST(metasphere_defaults_to_half)
+{
+    const Ball mesh = ball(3, 5, kCentre);
+    SyntheticOptions options;
+    options.views = 12;
+    options.width = 80;
+    options.height = 60;
+    options.noise = 0;
+    const SyntheticScene scene = makeScene(mesh.vertices, mesh.triangles, options);
+    CHECK(scene.images.size() == 12);
+    size_t kept = 0, inRemovedHalf = 0;
+    for (size_t view = 0; view < scene.images.size(); view++) {
+        for (int y = 0; y < 60; y++) {
+            for (int x = 0; x < 80; x++) {
+                const float depth = scene.images[view].depth[y * 80 + x];
+                if (!(depth > 0)) continue;
+                kept++;
+                inRemovedHalf += (centreOf(scene.cameras[view]) + depth * rayOf(scene.cameras[view], x, y)).z() > kCentre.z() + 1e-3;
+            }
+        }
+    }
+    CHECK(kept > 1000 && inRemovedHalf == 0);
 }

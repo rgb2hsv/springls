@@ -1,5 +1,5 @@
-// tsdf-metasphere: makes depth maps of the metasphere, then reconstructs it with the adaptive TSDF and meshlets. It
-// doesn't open a window. See README.md.
+// tsdf-metasphere: makes depth maps of half the metasphere, then reconstructs that open surface with the adaptive
+// TSDF and meshlets. It doesn't open a window. See README.md.
 #include <io/Ply.hpp>
 #include <tsdf-metasphere/Evaluate.hpp>
 #include <tsdf-metasphere/Output.hpp>
@@ -32,7 +32,7 @@ struct Arguments {
 Arguments parse(int argc, char **argv)
 {
     argparse::ArgumentParser p("tsdf-metasphere", "1.0", argparse::default_arguments::none);
-    p.add_description("Makes depth maps of a closed mesh, then reconstructs it with an adaptive TSDF and meshlets.");
+    p.add_description("Makes depth maps of half a closed mesh, then reconstructs that open surface with an adaptive TSDF and meshlets.");
     const SyntheticOptions scene;
     const tsdf::Settings settings;
     p.add_argument("-h", "--help").flag().help("shows this help");
@@ -45,7 +45,7 @@ Arguments parse(int argc, char **argv)
     p.add_argument("--far").scan<'g', double>().default_value(scene.far).help("camera distance on the -x side");
     p.add_argument("--noise").scan<'g', double>().default_value(scene.noise).help("standard deviation of the depth errors, in pixel widths at that depth");
     p.add_argument("--seed").scan<'i', int>().default_value(static_cast<int>(scene.seed)).help("random seed for the errors");
-    p.add_argument("--hole").scan<'g', double>().default_value(scene.holeDegrees).help("removes depth this many degrees around +z (0: no hole)");
+    p.add_argument("--hole").scan<'g', double>().default_value(scene.holeDegrees).help("removes depth this many degrees around +z (90: half the mesh, 0: none)");
     p.add_argument("--voxel-pixels").scan<'g', double>().default_value(settings.voxelPixels).help("smallest voxel width in any view (at least 2)");
     p.add_argument("--triangle-area").scan<'g', double>().default_value(settings.triangleArea).help("target median triangle area in pixels");
     p.add_argument("--min-triangle-area").scan<'g', double>().default_value(settings.minTriangleArea).help("smallest triangle area in pixels");
@@ -169,7 +169,7 @@ int run(const Arguments &a)
     for (const tsdf::Triangle &t : result.triangles) byLevel.push_back(levelColour(t.level));
     writeColouredPly(folder / "tsdf.ply", result.tsdfTriangles, byWidth);
     writeColouredPly(folder / "meshlets.ply", result.triangles, byLevel);
-    writeComparisonPng(folder / "comparison.png", mesh.positions, triangles, scene, result);
+    writeComparisonPng(folder / "comparison.png", mesh.positions, triangles, scene, result, a.scene.holeDegrees);
 
     const std::vector<Limit> limits = evaluate(mesh.positions, triangles, scene, result, a.scene);
     std::ostringstream report;
