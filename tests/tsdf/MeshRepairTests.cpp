@@ -240,6 +240,29 @@ TEST(repair_fixes_random_surfaces)
     CHECK(left == 0 && badFans == 0 && repeated == 0);
 }
 
+TEST(repair_separates_vertices_in_the_same_place)
+{
+    // Neighbouring cells can put their vertices in the same place, where the surface goes through a grid corner. They
+    // can share a triangle, or be in different pieces. meshlet-optimizer needs them all to be different.
+    TriMesh mesh = grid(6, 6, 1.0f, [](float x, float y) { return 0.1f * x * y; });
+    const auto edgesBefore = edgeFaces(mesh);
+    mesh.vertexes[17] = mesh.vertexes[16];
+    append(mesh, grid(6, 6, 1.0f, {}, {}, mesh.vertexes[30] - grid(6, 6, 1.0f).vertexes[8]));
+    const size_t vertices = mesh.vertexes.size(), triangles = mesh.triangles.size();
+    const std::vector<Vec3> before = mesh.vertexes;
+    CHECK(!allPositionsDiffer(mesh));
+    const RepairReport report = repairMesh(mesh, 0);
+    CHECK(allPositionsDiffer(mesh) && report.verticesCopied == 0 && report.verticesMoved >= 2);
+    CHECK(mesh.vertexes.size() == vertices && mesh.triangles.size() == triangles);
+    size_t moved = 0;
+    for (size_t v = 0; v < vertices; v++) {
+        moved += mesh.vertexes[v] != before[v];
+        CHECK((mesh.vertexes[v] - before[v]).norm() <= 0.0101f);
+    }
+    CHECK(moved == report.verticesMoved);
+    for (const auto &[edge, faces] : edgesBefore) CHECK(edgeFaces(mesh)[edge] == faces);
+}
+
 TEST(repair_finds_open_edges)
 {
     // Three cells by two, with 10 edges around the outside.

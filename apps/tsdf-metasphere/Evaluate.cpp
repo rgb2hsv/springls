@@ -203,7 +203,13 @@ std::vector<Limit> evaluate(const Points3 &vertices, const Triangles &triangles,
     SPRINGLS_OMP(omp parallel for schedule(dynamic, 64) reduction(+ : visible, nearTsdf, nearFinal))
     for (int64_t i = 0; i < static_cast<int64_t>(vertices.size()); i++) {
         const Vec3d p = vertices[i].cast<double>(), normal = normals[i].normalized();
-        if (options.holeDegrees > 0 && insideHole(p, scene.centre, options.holeDegrees) >= 0) continue;
+        if (options.holeDegrees > 0) {
+            // Leave out the removed part, and anything within a voxel of the cut. Distances past the cut aren't valid,
+            // so the surface has to stop before it.
+            const auto closest = tsdfTree.nearest(vertices[i]);
+            const double h = closest ? result.tsdfTriangles[static_cast<size_t>(closest->id)].h : 0.0;
+            if (insideHole(p, scene.centre, options.holeDegrees) >= -h) continue;
+        }
         bool seen = false;
         for (size_t view = 0; view < views && !seen; view++) {
             const DepthCamera &camera = scene.cameras[view];
@@ -221,9 +227,10 @@ std::vector<Limit> evaluate(const Points3 &vertices, const Triangles &triangles,
         nearTsdf += isNear(tsdfTree, result.tsdfTriangles);
         nearFinal += isNear(finalTree, result.triangles);
     }
+    const std::string cutNote = options.holeDegrees > 0 ? "away from the cut, " : "";
     const double visibleCount = static_cast<double>(std::max<size_t>(1, visible));
-    add("share of the visible vertices are near the TSDF mesh", static_cast<double>(nearTsdf) / visibleCount, 0.99, true);
-    add("share of the visible vertices are near the meshlet mesh", static_cast<double>(nearFinal) / visibleCount, 0.99, true);
+    add(cutNote + "share of the visible vertices are near the TSDF mesh", static_cast<double>(nearTsdf) / visibleCount, 0.99, true);
+    add(cutNote + "share of the visible vertices are near the meshlet mesh", static_cast<double>(nearFinal) / visibleCount, 0.99, true);
 
     // Triangle sizes in the farthest views that see them, and which way they face.
     size_t sized = 0, small = 0, inward = 0;

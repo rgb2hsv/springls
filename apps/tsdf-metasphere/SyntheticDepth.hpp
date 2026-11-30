@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace springls::tsdf_example
@@ -12,8 +13,11 @@ namespace springls::tsdf_example
 using Triangles = std::vector<std::array<uint32_t, 3>>;
 
 struct SyntheticOptions {
-    int views = 96, width = 320, height = 240;
-    double near = 2.2, far = 6;  // distances on the +x and -x sides, compared with the mesh's radius
+    int views = 96, width = 1280, height = 960;
+    // Camera distances on the +x and -x sides, compared with the mesh's radius. They change slowly on the +x side and
+    // quickly towards the -x one, so far cameras don't see the near side. Otherwise, the farthest view of nearly
+    // everything would be a far one, and the grid would only need one voxel size.
+    double near = 1.5, far = 6;
     double noise = 0.5;          // standard deviation of the depth errors, in footprints
     // Removes depth this far around +z, as seen from the centre. 90 removes the +z half, so the surface is open. 0
     // keeps it all.
@@ -33,7 +37,11 @@ struct SyntheticScene {
 };
 // How far inside the removed part a point is, along the surface. It's negative outside it.
 double insideHole(const Vec3d &p, const Vec3d &centre, double degrees);
-SyntheticScene makeScene(const Points3 &vertices, const Triangles &triangles, const SyntheticOptions &options);
+// What draws each view. It's called on this thread, one view at a time.
+struct Raster;
+using DrawView = std::function<Raster(const tsdf::DepthCamera &camera)>;
+// Uses rasterize() if there's nothing else to draw with.
+SyntheticScene makeScene(const Points3 &vertices, const Triangles &triangles, const SyntheticOptions &options, const DrawView &draw = {});
 
 // A camera that looks from `eye` to `target`.
 tsdf::DepthCamera cameraAt(const Vec3d &eye, const Vec3d &target, int width, int height, double focal);

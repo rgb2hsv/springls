@@ -330,6 +330,18 @@ endif()
 # tsdf-metasphere: reconstructs the metasphere from synthetic depth maps (without a window).
 add_executable(tsdf-metasphere ${CMAKE_CURRENT_SOURCE_DIR}/apps/tsdf-metasphere/main.cpp)
 target_link_libraries(tsdf-metasphere PRIVATE springls_tsdf_example argparse)
+# In GUI builds, it can draw its depth maps with OpenGL, in a hidden window. The tests compare them with the CPU's.
+if(SPRINGLS_BUILD_GUI)
+	add_library(springls_tsdf_gpu STATIC ${CMAKE_CURRENT_SOURCE_DIR}/apps/tsdf-metasphere/GpuDepth.cpp)
+	target_link_libraries(springls_tsdf_gpu PUBLIC springls_tsdf_example)
+	target_link_libraries(springls_tsdf_gpu PRIVATE springls_toybox_gui)
+	target_link_libraries(tsdf-metasphere PRIVATE springls_tsdf_gpu)
+	target_compile_definitions(tsdf-metasphere PRIVATE SPRINGLS_TSDF_GPU)
+	if(SPRINGLS_BUILD_TESTS)
+		target_link_libraries(springls-tests PRIVATE springls_tsdf_gpu)
+		target_compile_definitions(springls-tests PRIVATE SPRINGLS_TSDF_GPU)
+	endif()
+endif()
 target_compile_definitions(tsdf-metasphere PRIVATE SPRINGLS_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 
 add_executable(intrinsic-springls ${CMAKE_CURRENT_SOURCE_DIR}/apps/intrinsic-springls/main.cpp)

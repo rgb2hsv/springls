@@ -2,6 +2,9 @@
 // TSDF and meshlets. It doesn't open a window. See README.md.
 #include <io/Ply.hpp>
 #include <tsdf-metasphere/Evaluate.hpp>
+#ifdef SPRINGLS_TSDF_GPU
+#include <tsdf-metasphere/GpuDepth.hpp>
+#endif
 #include <tsdf-metasphere/Output.hpp>
 
 #include <argparse/argparse.hpp>
@@ -10,6 +13,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 
 #if defined(__unix__) || defined(__APPLE__)
@@ -24,7 +28,7 @@ using namespace springls::tsdf_example;
 struct Arguments {
     SyntheticOptions scene;
     tsdf::Settings settings;
-    std::string input, output;
+    std::string input, output, renderer;
     bool check = false, help = false;
     std::string helpText;
 };
@@ -38,6 +42,7 @@ Arguments parse(int argc, char **argv)
     p.add_argument("-h", "--help").flag().help("shows this help");
     p.add_argument("--input").default_value(std::string(SPRINGLS_ASSET_DIR) + "/model/metasphere.ply").help("closed triangle mesh (PLY)");
     p.add_argument("--output").default_value(std::string("tsdf-metasphere-out")).help("folder for the images, meshes and report");
+    p.add_argument("--renderer").default_value(std::string("auto")).help("draws the depth maps: gpu (OpenGL), cpu, or auto (gpu if it works)");
     p.add_argument("--views").scan<'i', int>().default_value(scene.views).help("number of depth maps");
     p.add_argument("--width").scan<'i', int>().default_value(scene.width).help("their width in pixels");
     p.add_argument("--height").scan<'i', int>().default_value(scene.height).help("their height in pixels");
@@ -64,6 +69,8 @@ Arguments parse(int argc, char **argv)
     a.input = p.get<std::string>("--input");
     a.output = p.get<std::string>("--output");
     a.check = p.get<bool>("--check");
+    a.renderer = p.get<std::string>("--renderer");
+    if (a.renderer != "auto" && a.renderer != "gpu" && a.renderer != "cpu") throw std::invalid_argument("--renderer has to be auto, gpu or cpu");
     a.scene.views = p.get<int>("--views");
     a.scene.width = p.get<int>("--width");
     a.scene.height = p.get<int>("--height");
@@ -97,15 +104,15 @@ double peakGigabytes()
 
 // Everything for report.txt. Returns whether every limit passed.
 bool writeReport(std::ostream &out, const Arguments &a, const tsdf::Result &result, const std::vector<Limit> &limits,
-                 const std::vector<std::pair<std::string, double>> &details, double sceneSeconds)
+                 const std::vector<std::pair<std::string, double>> &details, const std::string &drawnBy, double sceneSeconds)
 {
     const tsdf::Report &r = result.report;
     out << a.scene.views << " depth maps, " << a.scene.width << " x " << a.scene.height << ", noise " << a.scene.noise << " pixels, hole " << a.scene.holeDegrees
-        << " degrees\n\nBlocks with data, by voxel width:\n";
+        << " degrees\nDrawn by: " << drawnBy << "\n\nBlocks with data, by voxel width:\n";
     for (const auto &[h, count] : r.blocksByWidth) out << "  " << h << ": " << count << "\n";
     out << "Blocks replaced by coarser ones: " << r.replacedBlocks << "\nPatches with wider voxels, to limit the levels: " << r.raisedPatches << "\n\n";
     out << "TSDF triangles: " << r.tsdfTriangles << " (removed " << r.piecesRemoved << " small pieces with " << r.trianglesRemoved << " triangles, and copied "
-        << r.verticesCopied << " vertices and split " << r.edgesSplit << " edges)\nWhole meshlet levels:";
+        << r.verticesCopied << " vertices, moved " << r.verticesMoved << " others and split " << r.edgesSplit << " edges)\nWhole meshlet levels:";
     for (size_t n : r.trianglesByLevel) out << " " << n;
     std::vector<size_t> used(r.trianglesByLevel.size(), 0);
     for (const tsdf::Triangle &t : result.triangles) used[static_cast<size_t>(t.level)]++;
@@ -147,14 +154,29 @@ int run(const Arguments &a)
     std::filesystem::create_directories(folder);
 
     const auto start = std::chrono::steady_clock::now();
-    const SyntheticScene scene = makeScene(mesh.positions, triangles, a.scene);
+    std::string drawnBy = "CPU";
+    DrawView draw;
+    if (a.renderer != "cpu") {
+        std::string problem = "this build doesn't have a GUI";
+#ifdef SPRINGLS_TSDF_GPU
+        std::shared_ptr<GpuRasterizer> gpu = GpuRasterizer::create(mesh.positions, triangles, problem);
+        if (gpu) {
+            drawnBy = gpu->name();
+            draw = [gpu](const tsdf::DepthCamera &camera) { return gpu->render(camera); };
+        }
+#endif
+        if (!draw && a.renderer == "gpu") throw std::runtime_error("Can't draw depth maps with OpenGL: " + problem);
+        if (!draw) std::cout << "Drawing depth maps on the CPU, as OpenGL isn't available: " << problem << std::endl;
+    }
+    const SyntheticScene scene = makeScene(mesh.positions, triangles, a.scene, draw);
+    draw = {};  // closes its window
     const double sceneSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     for (size_t view = 0; view < scene.cameras.size(); view++) {
         char name[32];
         std::snprintf(name, sizeof name, "depth_%03zu.png", view);
         writeDepthPng(folder / name, scene.cameras[view], scene.images[view].depth);
     }
-    std::cout << "Made " << scene.cameras.size() << " depth maps of " << triangles.size() << " triangles" << std::endl;
+    std::cout << "Made " << scene.cameras.size() << " depth maps of " << triangles.size() << " triangles (" << drawnBy << ")" << std::endl;
 
     std::ofstream reportFile(folder / "report.txt");
     tsdf::Result result;
@@ -174,7 +196,7 @@ int run(const Arguments &a)
 
     const std::vector<Limit> limits = evaluate(mesh.positions, triangles, scene, result, a.scene);
     std::ostringstream report;
-    const bool passed = writeReport(report, a, result, limits, measureDetails(mesh.positions, triangles, result), sceneSeconds);
+    const bool passed = writeReport(report, a, result, limits, measureDetails(mesh.positions, triangles, result), drawnBy, sceneSeconds);
     std::cout << report.str() << "Wrote " << folder.string() << std::endl;
     reportFile << report.str();
     if (!reportFile.flush()) throw std::runtime_error("Can't write " + (folder / "report.txt").string());

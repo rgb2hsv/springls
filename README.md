@@ -362,17 +362,25 @@ failed at 0.5 or 1.5 pixel widths, and 1 did at 2.5.
 open, from cameras all around it at different distances. Then it reconstructs it:
 
 ```
-./build/tsdf-metasphere --output metasphere                # with errors of half a pixel's width
-./build/tsdf-metasphere --output clean --noise 0 --check   # without errors
-./build/tsdf-metasphere --output sharp --width 1280 --height 960
+./build/tsdf-metasphere --output metasphere --check                       # with errors of half a pixel's width
+./build/tsdf-metasphere --output clean --noise 0 --check                  # without errors
+./build/tsdf-metasphere --output meshlets --triangle-area 100 --check     # with coarser meshlets
 ```
+
+GUI builds draw the depth maps with OpenGL in a hidden window, then read back its 32-bit float depth buffer and which
+triangle is at each pixel. Builds without a GUI, or computers without a display, use a z-buffer on the CPU. Tests compare
+the two. On an RTX 3070 Ti, with 124,268 pixels on the surface, 2 were only drawn by one of them, 180 came from another
+triangle, and 135 had depths that differed by over 2% of a pixel's width there. Graphics cards round corners to a
+fraction of a pixel, so some differences are expected. Reading back 96 views of 1280 x 960 makes it slower than the
+CPU's 16 threads: making the depth maps takes 1.5 s instead of 0.6 s.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--input` | `assets/model/metasphere.ply` | closed triangle mesh (PLY) |
 | `--output` | `tsdf-metasphere-out` | folder for the results |
-| `--views`, `--width`, `--height` | 96, 320, 240 | number of depth maps, and their size |
-| `--near`, `--far` | 2.2, 6 | camera distances on the +x and -x sides, compared with the mesh's radius |
+| `--renderer` | `auto` | draws the depth maps: `gpu` (OpenGL), `cpu`, or `auto` (`gpu` if it works) |
+| `--views`, `--width`, `--height` | 96, 1280, 960 | number of depth maps, and their size |
+| `--near`, `--far` | 1.5, 6 | camera distances on the +x and -x sides, compared with the mesh's radius. They change slowly on the +x side and quickly towards the -x one |
 | `--noise`, `--seed` | 0.5, 42 | standard deviation of the depth errors, in pixel widths at that depth, and their random seed |
 | `--hole` | 90 | removes depth this many degrees around +z (90: half, 0: none) |
 | `--voxel-pixels` | 2 | smallest voxel width in any view, in pixels (at least 2) |
@@ -389,26 +397,27 @@ with the limits, with or without `--check`. For open surfaces, they include:
 - The meshlet mesh has exactly the same open edges, and no cracks.
 - No triangles are more than a voxel inside the removed half.
 
-Measured on 16 threads. "Covered" is the share of the visible input vertices that are within a voxel of the TSDF mesh,
-then of the meshlet mesh. Each has to be at least 99%. There have to be at least 2 voxel sizes:
+"Covered" is the share of the visible input vertices that are within a voxel of the TSDF mesh, then of the meshlet mesh.
+Each has to be at least 99%. Vertices within a voxel of the cut don't count, as distances past the cut aren't valid, so
+the mesh has to stop before it. Measured on 16 threads, with the depth maps drawn by the RTX 3070 Ti unless it says CPU:
 
-| Run | Voxel sizes | Covered | Facing inward (at most 0.1%) | Triangles | Open edges | Time |
-|---|---|---|---|---|---|---|
-| `--noise 0` | **1 (fails)** | **97.7%, 97.1% (fail)** | 0% | 1,579 | 130 | 2 s |
-| default | **1 (fails)** | **97.9%, 96.5% (fail)** | 0.07% | 1,487 | 132 | 2 s |
-| `--width 1280 --height 960` | **1 (fails)** | 99.4%, 99.4% | 0% | 30,261 | 472 | 16 s |
-| `--noise 0 --near 1.5 --far 20 --width 2560 --height 1920` | 2 | **97.7%, 97.2% (fail)** | **0.11% (fails)** | 1,812 | 128 | 49 s |
+| Run | Voxel sizes (at least 2) | Covered | 95% of the TSDF and meshlet meshes, in voxels | Triangles (from levels 0, 1, 2, 3) | Time |
+|---|---|---|---|---|---|
+| `--noise 0` | 3 | 100%, 100% | 0.18, 0.22 | 26,269 (25,896, 373, 0, 0) | 17 s |
+| default | 3 | 100%, 100% | 0.18, 0.21 | 25,990 (25,428, 562, 0, 0) | 17 s |
+| `--renderer cpu` | 3 | 100%, 100% | 0.18, 0.22 | 26,425 (26,127, 298, 0, 0) | 16 s |
+| `--triangle-area 100` | 3 | 100%, 99.6% | 0.18, 0.36 | 9,077 (3,375, 3,948, 1,210, 544) | 17 s |
 
-All the other limits passed, including the ones above for open surfaces. **So `--check` fails in all four runs:**
+**All the limits pass in all four runs.** Voxels are 0.5, 1 and 2 wide, and the whole metasphere is 116 across. Its
+cameras were chosen by the voxel widths they need, before reconstructing anything: 0.5 for 21% of the kept half's
+vertices, 1 for 27% and 2 for 51%. Two things to know:
 
-- **Voxel sizes:** farther cameras see nearly all of the surface at an angle, so the default cameras only need one size.
-  The last run was chosen because its cameras need two. Voxels there are 2 and 4 wide, and the whole metasphere is 116
-  across.
-- **Coverage:** the mesh stops about a voxel before the cut, as distances past that aren't valid. Nearly all of the
-  points that the TSDF mesh doesn't cover are there. The meshlet mesh is simpler, so it covers a little less in small
-  images.
-- **Triangle sizes:** in the last run, the minimum area makes the median 26.5 pixels. It would be 13.5 without it, and
-  the target is 12. Reports show both.
+- **The first three runs barely use meshlets.** Their triangles are already bigger than the 12-pixel target: a median of
+  about 27 pixels before the minimum area, and 28 to 30 after it. Meshlets can only make them bigger. The last run
+  tests meshlets, and gets a median of 101 pixels for its target of 100.
+- **Triangle sizes aren't the same in every view.** From the 10th to the 90th percentile, views' medians differ by 9
+  times in the first three runs, and 7 times in the last. The cameras' distances differ by 4 times on purpose, and a
+  triangle that's the right size for one camera can't be for all of them.
 
 ## Attributions
 

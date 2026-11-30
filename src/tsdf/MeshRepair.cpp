@@ -240,6 +240,9 @@ RepairReport repairMesh(TriMesh &mesh, int minPieceTriangles)
         std::vector<uint32_t> faces;
     };
     std::vector<std::vector<Copy>> split;
+    // Vertices can be in the same place without being copies, where the surface goes through a grid corner.
+    std::multiset<Position> positions;
+    for (const Vec3 &p : mesh.vertexes) positions.insert(positionOf(p));
     for (uint32_t v = 0; v < vertexCount; v++) {
         std::vector<uint32_t> roots;
         std::vector<Copy> copies;
@@ -253,7 +256,11 @@ RepairReport repairMesh(TriMesh &mesh, int minPieceTriangles)
             copies[group].faces.push_back(cornersOf[i] / 3);
         }
         // New vertices start on the edge they split, so they have to move too.
-        if (roots.size() < 2 && (v < firstMiddle || roots.empty())) continue;
+        if (roots.empty()) continue;
+        if (roots.size() == 1 && v < firstMiddle) {
+            if (positions.count(positionOf(mesh.vertexes[v])) == 1) continue;
+            report.verticesMoved++;
+        }
         for (size_t g = 0; g < copies.size(); g++) {
             copies[g].vertex = g == 0 ? v : static_cast<uint32_t>(mesh.vertexes.size());
             if (g == 0) continue;

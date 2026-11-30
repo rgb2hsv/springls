@@ -123,7 +123,7 @@ double insideHole(const Vec3d &p, const Vec3d &centre, double degrees)
     return (degrees * kPiD / 180 - std::acos(std::clamp(offset.z() / distance, -1.0, 1.0))) * distance;
 }
 
-SyntheticScene makeScene(const Points3 &vertices, const Triangles &triangles, const SyntheticOptions &options)
+SyntheticScene makeScene(const Points3 &vertices, const Triangles &triangles, const SyntheticOptions &options, const DrawView &draw)
 {
     checkOptions(options);
     if (vertices.empty() || triangles.empty()) throw std::invalid_argument("The mesh is empty");
@@ -144,7 +144,8 @@ SyntheticScene makeScene(const Points3 &vertices, const Triangles &triangles, co
         // Spread evenly, around a Fibonacci sphere.
         const double z = 1 - (2 * i + 1.0) / options.views, angle = kPiD * (3 - std::sqrt(5.0)) * i, r = std::sqrt(1 - z * z);
         const Vec3d direction(r * std::cos(angle), r * std::sin(angle), z);
-        const double distance = scene.radius * (options.near + (options.far - options.near) * (1 - direction.x()) / 2);
+        const double t = (1 - direction.x()) / 2;
+        const double distance = scene.radius * options.near * std::pow(options.far / options.near, t * t * t * t);
         scene.cameras.push_back(cameraAt(scene.centre + distance * direction, scene.centre, options.width, options.height, focal));
     }
 
@@ -157,10 +158,8 @@ SyntheticScene makeScene(const Points3 &vertices, const Triangles &triangles, co
     scene.exactDepths.resize(scene.cameras.size());
     const int w = options.width, h = options.height;
     const double holeCosine = std::cos(options.holeDegrees * kPiD / 180);
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 1))
-    for (int view = 0; view < options.views; view++) {
+    const auto makeView = [&](int view, const Raster &raster) {
         const DepthCamera &camera = scene.cameras[view];
-        const Raster raster = rasterize(camera, vertices, triangles);
         const auto indexOf = [&](int x, int y) { return static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x); };
         std::vector<float> depth(raster.triangle.size(), 0.0f);
         for (int y = 0; y < h; y++) {
@@ -227,6 +226,20 @@ SyntheticScene makeScene(const Points3 &vertices, const Triangles &triangles, co
             d = std::max(0.0f, static_cast<float>(d + options.noise * d / camera.fx * normalNoise(rng)));
         }
         image.depth = std::move(depth);
+    };
+    if (!draw) {
+        SPRINGLS_OMP(omp parallel for schedule(dynamic, 1))
+        for (int view = 0; view < options.views; view++) makeView(view, rasterize(scene.cameras[view], vertices, triangles));
+        return scene;
+    }
+    // Draw a few views on this thread, then do the rest of their work in parallel. Only a few are in memory at once.
+    constexpr int kBatch = 16;
+    for (int first = 0; first < options.views; first += kBatch) {
+        const int count = std::min(kBatch, options.views - first);
+        std::vector<Raster> rasters;
+        for (int i = 0; i < count; i++) rasters.push_back(draw(scene.cameras[first + i]));
+        SPRINGLS_OMP(omp parallel for schedule(dynamic, 1))
+        for (int i = 0; i < count; i++) makeView(first + i, rasters[i]);
     }
     return scene;
 }
