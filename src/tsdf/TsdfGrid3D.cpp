@@ -145,6 +145,71 @@ void TsdfGrid3D::finishLayout()
     mCoarsest = sorted.back().exponent;
 }
 
+void TsdfGrid3D::integrate(const DepthMap &map)
+{
+    if (!(map.maxDepth() > 0)) return;
+    const DepthCamera &c = map.camera();
+    const auto &R = c.cameraToWorld;
+    const Vec3d centre(c.centre[0], c.centre[1], c.centre[2]);
+    const Vec3d right(R[0], R[3], R[6]), down(R[1], R[4], R[7]), forward(R[2], R[5], R[8]);
+    // The sides of the view, facing inwards.
+    const double left = -c.cx / c.fx, rightmost = (c.width - 1 - c.cx) / c.fx, top = -c.cy / c.fy, bottom = (c.height - 1 - c.cy) / c.fy;
+    const std::array<Vec3d, 4> sides{Vec3d(1, 0, -left).normalized(), Vec3d(-1, 0, rightmost).normalized(), Vec3d(0, 1, -top).normalized(),
+                                     Vec3d(0, -1, bottom).normalized()};
+    const int64_t count = static_cast<int64_t>(mBlocks.size());
+    SPRINGLS_OMP(omp parallel for schedule(dynamic, 16))
+    for (int64_t n = 0; n < count; n++) {
+        Block &block = mBlocks[n];
+        const double h = block.h, radius = 0.5 * std::sqrt(3.0) * kBlockCells * h;
+        const Vec3d offset = block.origin() + Vec3d::Constant(0.5 * kBlockCells * h) - centre;
+        const Vec3d middle(right.dot(offset), down.dot(offset), forward.dot(offset));
+        // Skip blocks that are outside the view, or whose corners are all outside the band. The band can be longer
+        // along the rays, as they can be at up to 80 degrees to the surface.
+        if (middle.z() + radius <= 0 || middle.z() + radius < map.minDepth() - kFront * h / kMinCosine ||
+            middle.z() - radius > map.maxDepth() + kBack * h / kMinCosine)
+            continue;
+        bool outside = false;
+        for (const Vec3d &side : sides) outside |= side.dot(middle) < -radius;
+        if (outside) continue;
+
+        for (int k = 0; k < kBlockNodes; k++) {
+            for (int j = 0; j < kBlockNodes; j++) {
+                for (int i = 0; i < kBlockNodes; i++) {
+                    const Vec3d p = block.origin() + h * Vec3d(i, j, k) - centre;
+                    const double z = forward.dot(p);
+                    if (!(z > 0)) continue;
+                    const double x = right.dot(p) / z, y = down.dot(p) / z;
+                    const std::optional<DepthSample> sample = map.sample(x * c.fx + c.cx, y * c.fy + c.cy);
+                    if (!sample) continue;
+                    // The distance along the ray, then perpendicular to the surface.
+                    const double distance = (sample->depth - z) * Vec3d(x, y, 1).norm() * sample->cosine;
+                    if (distance > kFront * h || distance < -kBack * h) continue;
+                    const double size = std::min(1.0, 2 * sample->footprint / h);
+                    const double rear = std::min(1.0, kBack + distance / h);  // from 1 at -2 h to 0 at -3 h
+                    const double weight = sample->cosine * sample->edge * size * size * rear;
+                    if (!(static_cast<float>(weight) > 0)) continue;
+
+                    if (block.weight.empty()) {
+                        block.distance.assign(kNodeCount, 0.0f);
+                        block.weight.assign(kNodeCount, 0.0f);
+                    }
+                    const size_t node = static_cast<size_t>((k * kBlockNodes + j) * kBlockNodes + i);
+                    const double before = block.weight[node];
+                    block.distance[node] = static_cast<float>((before * block.distance[node] + weight * distance) / (before + weight));
+                    block.weight[node] = static_cast<float>(before + weight);
+                }
+            }
+        }
+    }
+}
+
+size_t TsdfGrid3D::updatedBlocks() const
+{
+    size_t count = 0;
+    for (const Block &block : mBlocks) count += !block.weight.empty();
+    return count;
+}
+
 std::optional<double> TsdfGrid3D::cellWidth(const Vec3d &p) const
 {
     if (mBlocks.empty()) return std::nullopt;

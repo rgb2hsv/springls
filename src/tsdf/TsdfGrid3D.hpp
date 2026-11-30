@@ -56,6 +56,11 @@ public:
     void mark(const DepthMap &map);
     void finishLayout();
 
+    // Adds a view's distances to the blocks near its surface. Add the views in the same order to get exactly the same
+    // result, with any number of threads.
+    void integrate(const DepthMap &map);
+    size_t updatedBlocks() const;  // blocks with any data
+
     const std::vector<Block> &blocks() const { return mBlocks; }  // in key order
     // The width of the cell that holds a point, if it's in a block.
     std::optional<double> cellWidth(const Vec3d &p) const;
