@@ -7,6 +7,7 @@
 // sets its size. Blocks are only ever replaced by coarser ones, never split. Touching blocks differ by at most one
 // level.
 #include <tsdf/DepthMap.hpp>
+#include <tsdf/MeshRepair.hpp>
 
 #include <cstdint>
 #include <map>
@@ -22,6 +23,7 @@ class TsdfGrid3D
 public:
     static constexpr int kBlockCells = 8, kBlockNodes = kBlockCells + 1, kNodeCount = kBlockNodes * kBlockNodes * kBlockNodes;
     static constexpr int kMaxDepth = 10;          // levels below the coarsest
+    static constexpr float kMinWeight = 0.1f;
     static constexpr double kFront = 4, kBack = 3;  // the band is from -kBack h to kFront h
 
     struct Key {
@@ -61,6 +63,22 @@ public:
     void integrate(const DepthMap &map);
     size_t updatedBlocks() const;  // blocks with any data
 
+    // Call this once, after the last view. It removes values that aren't valid: those with too little weight, or
+    // outside their own block's band. Then blocks that share a corner all use its finest valid value. Corners that
+    // only a finer block has, where it meets a coarser one, are interpolated from the coarser one's corners.
+    // Afterwards, a corner is valid if it has enough weight.
+    void synchronize() { synchronize(false); }
+
+    // Meshes the surface with surface nets, as AdaptiveGrid3D::extractSurface() does. The weights are the mask:
+    // there's only a face around an edge if all four cells there exist, and all their corners are valid. So there
+    // aren't any where the distances aren't. Faces are counter-clockwise as seen from the cameras.
+    TriMesh extractSurface(bool useMask = true) const;  // only tests turn the mask off
+
+    // Only for tests: use these blocks instead, change a block's values, or always use a corner's finest value.
+    void setBlocksForTest(std::vector<Key> keys);
+    Block &blockForTest(size_t index) { return mBlocks[index]; }
+    void synchronizeWithFinestForTest() { synchronize(true); }
+
     const std::vector<Block> &blocks() const { return mBlocks; }  // in key order
     // The width of the cell that holds a point, if it's in a block.
     std::optional<double> cellWidth(const Vec3d &p) const;
@@ -78,6 +96,15 @@ private:
     int mFinest = 0, mCoarsest = 0;
     size_t mReplaced = 0, mRaised = 0;
 
+    using Position = std::array<int64_t, 3>;  // in the finest cells
+
     static Key ancestor(const Key &key, int exponent);
+    void setBlocks(std::vector<Key> sortedKeys);
+    // The block that holds the finest-sized cell at a position, looking from `first` to `last`, or -1.
+    int blockAt(const Position &cell, int first, int last) const;
+    // A corner's position, and a block's corner at a position, or -1 if it doesn't have one there.
+    Position positionOf(const Block &block, int i, int j, int k) const;
+    int nodeAt(const Block &block, const Position &position) const;
+    void synchronize(bool alwaysUseFinest);
 };
 }  // namespace springls::tsdf
