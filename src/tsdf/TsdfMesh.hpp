@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace springls::tsdf
@@ -50,4 +52,44 @@ struct Settings {
 
 // Throws std::invalid_argument if a setting is out of range.
 void checkSettings(const Settings &settings);
+
+struct Triangle {
+    std::array<std::array<float, 3>, 3> v{};  // counter-clockwise as seen from the cameras
+    std::array<float, 3> rgb{0.5f, 0.5f, 0.5f};
+    int level = 0;  // meshlet level
+    float h = 0;    // the voxel width at its centre
+    // Area in pixels as if it faced the camera, in the typical (median) and farthest views that see its centre.
+    float typicalArea = 0, smallestArea = 0;
+    bool seen = false;  // if no view sees it, its sizes use the nearest seen triangle's views
+};
+
+struct Report {
+    std::vector<std::pair<double, size_t>> blocksByWidth;  // voxel width, and how many blocks have any data
+    std::vector<size_t> trianglesByLevel;                  // in each whole meshlet level
+    std::vector<double> viewMedianAreas;                   // of the final triangles each view sees; NaN without any
+    double chosenSize = 0, wantedSize = 0;                 // median of the views' medians, after and before fitting the limit
+    size_t tsdfTriangles = 0;                              // before meshlets
+    size_t replacedBlocks = 0, raisedPatches = 0;
+    size_t patchesUnderMinimum = 0;  // in cells that are too narrow, which is always a bug
+    size_t piecesRemoved = 0, trianglesRemoved = 0, verticesCopied = 0;  // by the mesh repair
+    size_t groupsLowered = 0;
+    size_t smallPiecesRemoved = 0;  // with every triangle under the minimum area
+    size_t smallTrianglesKept = 0;  // others under the minimum area
+    size_t degenerateLeftOut = 0;   // too thin, or not finite
+    double smallestArea = 0;        // of the final triangles, in their farthest views
+    std::vector<std::pair<std::string, double>> seconds;  // for each step
+};
+
+struct Result {
+    std::vector<Triangle> triangles;
+    std::vector<Triangle> tsdfTriangles;  // the mesh before meshlets, if it's wanted, with only v and h
+    Report report;
+};
+
+// Fuses every view's depth map, meshes the result and chooses its triangle sizes. `load` is called up to four times
+// for each view, always in the same order. Only one depth map is kept at a time. Without `colour`, triangles are
+// grey. Throws std::invalid_argument for bad settings or depth maps, std::runtime_error if it can't make a mesh, and
+// anything that `load` or `colour` throws.
+Result buildTsdfMesh(const std::vector<DepthCamera> &cameras, const LoadDepth &load, const LoadColour &colour, const Settings &settings,
+                     bool keepTsdfTriangles = false);
 }  // namespace springls::tsdf

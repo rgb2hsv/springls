@@ -82,6 +82,7 @@ public:
     const std::vector<Block> &blocks() const { return mBlocks; }  // in key order
     // The width of the cell that holds a point, if it's in a block.
     std::optional<double> cellWidth(const Vec3d &p) const;
+    void freeValues();  // frees the distances and weights, but keeps the layout for cellWidth()
     size_t replacedBlocks() const { return mReplaced; }  // by coarser ones
     size_t raisedPatches() const { return mRaised; }     // patches whose cells are wider, to limit the levels
 

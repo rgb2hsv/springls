@@ -526,6 +526,14 @@ void TsdfGrid3D::setBlocksForTest(std::vector<Key> keys)
     setBlocks(std::move(keys));
 }
 
+void TsdfGrid3D::freeValues()
+{
+    for (Block &block : mBlocks) {
+        std::vector<float>().swap(block.distance);
+        std::vector<float>().swap(block.weight);
+    }
+}
+
 std::optional<double> TsdfGrid3D::cellWidth(const Vec3d &p) const
 {
     if (mBlocks.empty()) return std::nullopt;
