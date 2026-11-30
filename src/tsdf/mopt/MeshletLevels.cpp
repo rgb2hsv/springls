@@ -51,7 +51,6 @@ MeshletLevels buildMeshletLevels(const TriMesh &mesh, int levels)
             regions.at(static_cast<size_t>(from.simplifiedFaceRegion[f])).triangles.push_back(static_cast<uint32_t>(f));
         }
         if (openEdges(level) != edges) throw std::runtime_error("meshlet-optimizer changed the mesh's open edges at level " + std::to_string(k));
-        if (k == 0 && level.vertexes.size() == mesh.vertexScales.size()) level.vertexScales = mesh.vertexScales;
         result.meshes.push_back(std::move(level));
         result.regions.insert(result.regions.end(), std::make_move_iterator(regions.begin()), std::make_move_iterator(regions.end()));
         firstRegion.push_back(static_cast<int>(result.regions.size()));

@@ -22,7 +22,7 @@ struct MeshletGroup {
 };
 
 struct MeshletLevels {
-    std::vector<TriMesh> meshes;  // level 0 is the input; only it has vertexScales
+    std::vector<TriMesh> meshes;  // without vertexScales; level 0 is the input, apart from a few fixed flat triangles
     std::vector<MeshletRegion> regions;
     std::vector<MeshletGroup> groups;  // lower levels first
 };
