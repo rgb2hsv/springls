@@ -352,11 +352,10 @@ meshlet-optimizer's own.
    that triangles have about the same area in pixels across the views (12 by default). At most 1% of the whole mesh's
    triangles are under the minimum (1 pixel in their farthest view), if the levels allow it.
 
-**Known problem:** where views disagree by about 4 to 5 voxels over a large area, the mesh can have a shape that makes
-meshlet-optimizer leave a crack between levels. The run then stops with an error, instead of returning a mesh with a
-crack. In tests with 4 views of a plane, with one behind the others, 5 of 40 runs failed at 4 voxels, 19 at 5, and none
-at 3 or 6. One of these was a changed open edge, not a crack. With random depth errors instead, none of 40 runs
-failed at 0.5 or 1.5 pixel widths, and 1 did at 2.5.
+This needs meshlet-optimizer `28a4d9b` or later. Before that, meshes with small holes or tunnels, such as those where
+views disagree by a few voxels, could get cracks or different open edges. The run stops with an error if either happens.
+With `28a4d9b`, neither did in 280 test runs: 4 views of a plane, with random depth errors of 0.5 to 2.5 pixel widths, or
+with one view 3 to 6 voxels behind the others. 25 of the same runs failed before.
 
 `tsdf-metasphere` is an example, without a window. It makes depth maps of **half** the metasphere, so the surface is
 open, from cameras all around it at different distances. Then it reconstructs it:

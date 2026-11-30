@@ -377,8 +377,7 @@ TEST(tsdf_mesh_reports_empty_input)
 TEST(tsdf_mesh_survives_noise_and_disagreement)
 {
     // Depth errors of 1.5 pixels, or one view that's a few voxels behind the others. Both make meshes with lots of
-    // joined surfaces and tunnels. Errors alone always have to work. Where views disagree, meshlet-optimizer can still
-    // leave a crack. That has to be reported, instead of returning a mesh with one, and nothing else can go wrong.
+    // joined surfaces and tunnels. buildTsdfMesh() throws if meshlet-optimizer leaves a crack or changes an open edge.
     size_t copied = 0, split = 0;
     for (uint32_t seed = 0; seed < 6; seed++) {
         const bool disagree = seed % 2 == 1;
@@ -399,7 +398,7 @@ TEST(tsdf_mesh_survives_noise_and_disagreement)
             split += result.report.edgesSplit;
         });
         if (!error.empty()) std::printf("seed %u: %s\n", seed, error.c_str());
-        CHECK(error.empty() || (disagree && error.find("left cracks between levels") != std::string::npos));
+        CHECK(error.empty());
     }
     CHECK(copied > 100 && split > 0);  // they have the problems this is for
 }
