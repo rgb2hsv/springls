@@ -15,6 +15,9 @@ option(SPRINGLS_USE_OPENMP "Parallelize with OpenMP when available" ON)
 option(SPRINGLS_BUILD_GUI "Build the GUI (GLFW + OpenGL 3 + Dear ImGui + NanoVG)" ON)
 option(SPRINGLS_BUILD_EXAMPLES "Build toybox and one program per implemented configuration (enright-2d-springls, ..., mesh-3d-dweave)" ON)
 option(SPRINGLS_BUILD_TESTS "Build the unit tests" ON)
+# Conan packaging (conanfile.py sets this ON): Eigen, kdtree-cpp, happly, cereal, argparse, stb and
+# meshlet-optimizer come from find_package. tinyvdb is not on ConanCenter and is built from external/ either way.
+option(SPRINGLS_USE_CONAN "Take dependencies from find_package (Conan) instead of the external/ submodules" OFF)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 	add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wno-unused-parameter>")
@@ -36,16 +39,24 @@ endif()
 # ------------------------------------------------------------------------------------------------
 # Eigen (header only, from the submodule at 3.4.0); no installed copy is used.
 set(SPRINGLS_EIGEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/eigen)
-if(NOT EXISTS ${SPRINGLS_EIGEN_DIR}/Eigen/Core)
+if(SPRINGLS_USE_CONAN)
+	find_package(Eigen3 REQUIRED CONFIG)
+	find_package(libkdtree REQUIRED CONFIG)
+	find_package(happly REQUIRED CONFIG)
+	find_package(cereal REQUIRED CONFIG)
+	find_package(argparse REQUIRED CONFIG)
+	find_package(stb REQUIRED CONFIG)
+	find_package(meshlet-optimizer REQUIRED CONFIG)
+elseif(NOT EXISTS ${SPRINGLS_EIGEN_DIR}/Eigen/Core)
 	message(FATAL_ERROR "Eigen not found in external/eigen. Run 'git submodule update --init external/eigen'.")
 endif()
 # kdtree-cpp (header only, from the submodule): its BoxTree locates the nearest triangle in MeshDistance3D. Only its
 # headers are used; its own CMake project (tests that fetch GoogleTest) is not added.
 set(SPRINGLS_KDTREE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/kdtree-cpp/src)
-if(NOT EXISTS ${SPRINGLS_KDTREE_DIR}/boxtree.hpp)
+if(NOT SPRINGLS_USE_CONAN AND NOT EXISTS ${SPRINGLS_KDTREE_DIR}/boxtree.hpp)
 	message(FATAL_ERROR "kdtree-cpp not found in external/kdtree-cpp. Run 'git submodule update --init external/kdtree-cpp'.")
 endif()
-if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/external/happly/happly.h)
+if(NOT SPRINGLS_USE_CONAN AND NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/external/happly/happly.h)
 	message(FATAL_ERROR "happly not found in external/happly. Run 'git submodule update --init external/happly'.")
 endif()
 # tinyvdb (from the submodule) writes and reads the adaptive level set as OpenVDB files. Only its I/O library
@@ -69,21 +80,29 @@ set(TINYVDB_SIMD OFF CACHE BOOL "" FORCE)
 add_subdirectory(${SPRINGLS_TINYVDB_DIR} ${CMAKE_BINARY_DIR}/tinyvdb EXCLUDE_FROM_ALL)
 
 add_library(springls_eigen INTERFACE)
-target_include_directories(springls_eigen SYSTEM INTERFACE ${SPRINGLS_EIGEN_DIR})
+if(SPRINGLS_USE_CONAN)
+	target_link_libraries(springls_eigen INTERFACE Eigen3::Eigen)
+else()
+	target_include_directories(springls_eigen SYSTEM INTERFACE ${SPRINGLS_EIGEN_DIR})
+endif()
 
 # meshlet-optimizer (from the submodule) builds the meshlet LOD hierarchy of LOD Spring Level Sets. Only
 # springls_lod (src/lod/mopt/*.cpp) sees its headers: its cereal, argparse and kdtree-cpp pins differ from ours.
 # Its own `metasphere` test is registered with CTest but its executable is not built, so CTestCustom.cmake (read
 # by ctest from the build directory) skips it.
-file(WRITE ${CMAKE_BINARY_DIR}/CTestCustom.cmake "set(CTEST_CUSTOM_TESTS_IGNORE \${CTEST_CUSTOM_TESTS_IGNORE} metasphere)\n")
-set(SPRINGLS_MOPT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/meshlet-optimizer)
-if(NOT EXISTS ${SPRINGLS_MOPT_DIR}/CMakeLists.txt OR NOT EXISTS ${SPRINGLS_MOPT_DIR}/external/meshoptimizer/CMakeLists.txt)
-	message(FATAL_ERROR "meshlet-optimizer or its submodules not found in external/meshlet-optimizer. Run "
-		"'git submodule update --init external/meshlet-optimizer' and 'git -C external/meshlet-optimizer submodule update --init'.")
-endif()
-add_subdirectory(${SPRINGLS_MOPT_DIR} ${CMAKE_BINARY_DIR}/meshlet-optimizer EXCLUDE_FROM_ALL)
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-	target_compile_options(mopt_core PRIVATE -w)  # third-party; GCC 15 raises a -Wfree-nonheap-object false positive in it
+if(SPRINGLS_USE_CONAN)
+	add_library(mopt_core ALIAS meshlet-optimizer::mopt_core)
+else()
+	file(WRITE ${CMAKE_BINARY_DIR}/CTestCustom.cmake "set(CTEST_CUSTOM_TESTS_IGNORE \${CTEST_CUSTOM_TESTS_IGNORE} metasphere)\n")
+	set(SPRINGLS_MOPT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/meshlet-optimizer)
+	if(NOT EXISTS ${SPRINGLS_MOPT_DIR}/CMakeLists.txt OR NOT EXISTS ${SPRINGLS_MOPT_DIR}/external/meshoptimizer/CMakeLists.txt)
+		message(FATAL_ERROR "meshlet-optimizer or its submodules not found in external/meshlet-optimizer. Run "
+			"'git submodule update --init external/meshlet-optimizer' and 'git -C external/meshlet-optimizer submodule update --init'.")
+	endif()
+	add_subdirectory(${SPRINGLS_MOPT_DIR} ${CMAKE_BINARY_DIR}/meshlet-optimizer EXCLUDE_FROM_ALL)
+	if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+		target_compile_options(mopt_core PRIVATE -w)  # third-party; GCC 15 raises a -Wfree-nonheap-object false positive in it
+	endif()
 endif()
 file(GLOB SPRINGLS_LOD_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/lod/mopt/*.cpp)
 add_library(springls_lod STATIC ${SPRINGLS_LOD_SOURCES})
@@ -92,12 +111,18 @@ target_link_libraries(springls_lod PRIVATE mopt_core springls_eigen)
 
 file(GLOB SPRINGLS_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*/*.cpp)
 add_library(springls STATIC ${SPRINGLS_SOURCES})
-target_include_directories(springls PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-# cereal (header only, from the submodule) writes checkpoints; only the library's sources use it.
-target_include_directories(springls PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/cereal/include)
-target_include_directories(springls PRIVATE ${SPRINGLS_KDTREE_DIR})
-# happly (header only, from the submodule) reads and writes PLY files; only the library's sources use it.
-target_include_directories(springls PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/happly)
+target_include_directories(springls PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
+if(SPRINGLS_USE_CONAN)
+	# MeshDistance3D.hpp includes kdtree-cpp's boxtree.hpp, so kdtree-cpp is public in the package.
+	target_link_libraries(springls PUBLIC libkdtree::libkdtree)
+	target_link_libraries(springls PRIVATE cereal::cereal happly::happly)
+else()
+	# cereal (header only, from the submodule) writes checkpoints; only the library's sources use it.
+	target_include_directories(springls PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/cereal/include)
+	target_include_directories(springls PRIVATE ${SPRINGLS_KDTREE_DIR})
+	# happly (header only, from the submodule) reads and writes PLY files; only the library's sources use it.
+	target_include_directories(springls PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/happly)
+endif()
 target_link_libraries(springls PUBLIC springls_eigen)
 target_link_libraries(springls PRIVATE tinyvdb_mesh_ops tinyvdb springls_lod)
 
@@ -121,11 +146,15 @@ endif()
 # ------------------------------------------------------------------------------------------------
 # argparse (header only, from the submodule).
 add_library(argparse INTERFACE)
-target_include_directories(argparse INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/external/argparse/include)
+if(SPRINGLS_USE_CONAN)
+	target_link_libraries(argparse INTERFACE argparse::argparse)
+else()
+	target_include_directories(argparse INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/external/argparse/include)
+endif()
 
 file(GLOB SPRINGLS_TOYBOX_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/apps/core/*.cpp)
 add_library(springls_toybox STATIC ${SPRINGLS_TOYBOX_SOURCES})
-target_include_directories(springls_toybox PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/apps)
+target_include_directories(springls_toybox PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/apps>)
 target_link_libraries(springls_toybox PUBLIC springls springls_intrinsic)
 target_link_libraries(springls_toybox PRIVATE argparse)
 # Defaults of the command line: the panel font, the mesh scenario's assets and its cache of initial states.
@@ -139,11 +168,22 @@ target_compile_definitions(springls_toybox PRIVATE
 # ------------------------------------------------------------------------------------------------
 add_library(springls_intrinsic STATIC ${CMAKE_CURRENT_SOURCE_DIR}/apps/intrinsic-springls/Runner.cpp ${CMAKE_CURRENT_SOURCE_DIR}/apps/intrinsic-springls/Render.cpp)
 # stb_image_write (header only, from nanovg) writes the PNG views.
-target_include_directories(springls_intrinsic PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/nanovg/src/thirdParty)
-target_include_directories(springls_intrinsic PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/apps)
+if(SPRINGLS_USE_CONAN)
+	target_link_libraries(springls_intrinsic PRIVATE stb::stb)
+else()
+	target_include_directories(springls_intrinsic PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/nanovg/src/thirdParty)
+endif()
+target_include_directories(springls_intrinsic PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/apps>)
 target_link_libraries(springls_intrinsic PUBLIC springls)
 target_link_libraries(springls_intrinsic PRIVATE argparse)
 target_compile_definitions(springls_intrinsic PRIVATE SPRINGLS_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
+
+if(SPRINGLS_USE_CONAN)
+	install(TARGETS springls springls_lod springls_toybox springls_intrinsic tinyvdb tinyvdb_mesh_ops
+		ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
+	install(DIRECTORY src/ DESTINATION include/springls FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
+	install(DIRECTORY apps/core apps/intrinsic-springls DESTINATION include/springls/apps FILES_MATCHING PATTERN "*.hpp")
+endif()
 
 # Unit tests: every tests/*.cpp is part of the springls-tests executable (a tiny CHECK/TEST harness).
 if(SPRINGLS_BUILD_TESTS)
