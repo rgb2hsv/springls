@@ -3,7 +3,7 @@
 // propagation such as fast marching: one item per key, so a value that improves moves its item in
 // place instead of pushing a duplicate.
 //
-// Our copy of hoc::MutableHeap from header-only-club (BSD 3-Clause, Copyright (c) 2022, Blake Lucas),
+// Our copy of ans::MutableHeap from antsy-core (formerly header-only-club) (BSD 3-Clause, Copyright (c) 2022, Blake Lucas),
 // at commit 535ba83 ("Add DenseMutableHeap and speed up MutableHeap"), adapted to this library: namespace
 // springls, plain assert() in place of hoc's Expects, no hoc headers.
 //
