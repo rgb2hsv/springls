@@ -114,12 +114,12 @@ void RefineIntrinsicContour(const IntrinsicTriangulation &tri, std::vector<Intri
     faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
     std::vector<LocalChart> charts(faces.size());
     const int F = static_cast<int>(faces.size());
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 4) if (F >= 16))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 4) if (F >= 16))
     for (int i = 0; i < F; i++) charts[i].build(tri, faces[i], depth);
     const auto chartOf = [&](uint32_t face) -> const LocalChart & { return charts[std::lower_bound(faces.begin(), faces.end(), face) - faces.begin()]; };
     const int n = static_cast<int>(crossings.size());
     for (int iter = 0; iter < iterations; iter++) {
-        SPRINGLS_OMP(omp parallel for schedule(dynamic, 64) if (n >= kParallelMinHeavyItems))
+        SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 64) if (n >= kParallelMinHeavyItems))
         for (int i = 0; i < n; i++) {
             IntrinsicCurve &curve = curves[crossings[i].first];
             const size_t k = crossings[i].second;

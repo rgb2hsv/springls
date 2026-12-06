@@ -56,7 +56,7 @@ void RefineNearFaces(AdaptiveGrid3D &grid, const MeshDistance3D &mesh, float r0,
         SPRINGLS_OMP(omp parallel if (F >= kParallelMinHeavyItems))
         {
             std::vector<int> local;
-            SPRINGLS_OMP(omp for schedule(dynamic, 256))
+            SPRINGLS_OMP(omp for schedule(SPRINGLS_DYNAMIC, 256))
             for (int f = 0; f < F; f++) {
                 Vec3 lo, hi;
                 mesh.faceBounds(f, lo, hi);
@@ -165,7 +165,7 @@ void WriteFineCorners(AdaptiveGrid3D &grid, const MeshDistance3D &mesh, float ex
     }
     const int R = static_cast<int>(chunks.size());
     size_t entries = 0, fallback = 0;
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 1) reduction(+ : entries, fallback) if (R >= 2))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 1) reduction(+ : entries, fallback) if (R >= 2))
     for (int n = 0; n < R; n++) {
         const int chunk = chunks[n];
         const int leafCount = leafStart[chunk + 1] - leafStart[chunk];
@@ -334,7 +334,7 @@ void FloodCoarseLeaves(AdaptiveGrid3D &grid, float bandWidth, MeshSplatStats &st
     std::vector<long long> positive(C, 0), negative(C, 0);
     std::vector<uint8_t> boundary(C, 0);
     const Vec3 domainMax = grid.domainMax();
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 16) if (C >= kParallelMinBlocks))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 16) if (C >= kParallelMinBlocks))
     for (int n = 0; n < C; n++) {
         const Block &block = blocks[coarse[n]];
         const float size = block.size(), eps = 0.25f * block.h;

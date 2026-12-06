@@ -45,11 +45,13 @@ jobs:
           git submodule update --init --recursive --depth 1 --jobs 8 external/meshlet-optimizer
           git -C external/nanovg submodule update --init --depth 1 external/glfw external/Vulkan-Headers
 
+      # libstdc++-14-dev: clang links against the newest GCC installation it finds, and fails with
+      # "cannot find -lstdc++" when that GCC's libstdc++ dev package is missing. Install it explicitly.
       - name: Linux packages
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libglfw3-dev libgl-dev libomp-18-dev
+          sudo apt-get install -y ninja-build libglfw3-dev libgl-dev libomp-18-dev libstdc++-14-dev
 
       - name: Configure
         shell: bash

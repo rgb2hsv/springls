@@ -88,7 +88,7 @@ void IntrinsicReference::advance(const IntrinsicTriangulation &tri, const std::f
         const double tHalf = t + 0.5 * dt;
         // The last stage sees the flow as it is just before a break, not after it.
         const double tLast = landsOnBreak ? std::nextafter(tEnd, t) : tEnd;
-        SPRINGLS_OMP(omp parallel for schedule(dynamic, 16) if (n >= kParallelMinHeavyItems))
+        SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 16) if (n >= kParallelMinHeavyItems))
         for (int i = 0; i < n; i++) {
             SurfacePoint &x = *all[i];
             const Vec2d v1 = velocity(x, t);
@@ -115,7 +115,7 @@ double IntrinsicReference::maxGap(const IntrinsicTriangulation &tri) const
     const int n = static_cast<int>(segments.size());
     double gap = 0.0;
     int unreached = 0;
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 8) reduction(max : gap) reduction(+ : unreached) if (n >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 8) reduction(max : gap) reduction(+ : unreached) if (n >= kParallelMinHeavyItems))
     for (int i = 0; i < n; i++) {
         const auto &pts = mCurves[segments[i].first];
         const size_t k = segments[i].second;
@@ -164,13 +164,13 @@ std::vector<double> IntrinsicReference::distancesAt(const IntrinsicTriangulation
     faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
     std::vector<LocalChart> charts(faces.size());
     const int F = static_cast<int>(faces.size());
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 4) if (F >= 16))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 4) if (F >= 16))
     for (int f = 0; f < F; f++) charts[f].build(tri, faces[f], kChartDepth);
     const auto chartOf = [&](uint32_t face) -> const LocalChart & { return charts[std::lower_bound(faces.begin(), faces.end(), face) - faces.begin()]; };
     // Exact distances where a reference segment lies in the point's chart; +inf marks the others.
     const int n = static_cast<int>(points.size());
     std::vector<double> result(points.size());
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 16) if (n >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 16) if (n >= kParallelMinHeavyItems))
     for (int i = 0; i < n; i++) {
         const SurfacePoint &p = points[i];
         const LocalChart &chart = chartOf(p.face);

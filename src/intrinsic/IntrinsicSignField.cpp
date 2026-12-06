@@ -75,13 +75,13 @@ std::vector<double> SpringlDistance(const IntrinsicTriangulation &tri, const Spr
         for (int g = 0; g < G; g++) charts[g] = &chartFor(springls.segments[order[groupStart[g]]].first.face, depth);
     } else {
         owned.resize(G);
-        SPRINGLS_OMP(omp parallel for schedule(dynamic, 4) if (G >= 16))
+        SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 4) if (G >= 16))
         for (int g = 0; g < G; g++) owned[g].build(tri, springls.segments[order[groupStart[g]]].first.face, depth);
         for (int g = 0; g < G; g++) charts[g] = &owned[g];
     }
     // Per group, the corners within the seed radius of its segments and their distances.
     std::vector<std::vector<std::pair<uint32_t, double>>> found(G);
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 4) if (G >= 16))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 4) if (G >= 16))
     for (int g = 0; g < G; g++) {
         const LocalChart &c = *charts[g];
         std::vector<std::pair<Vec2d, Vec2d>> segs;
@@ -145,7 +145,7 @@ SignField SignFieldFromDistance(const IntrinsicTriangulation &tri, const std::ve
         }
         wallSide.assign(V, 0);
         const int n = static_cast<int>(walls.size());
-        SPRINGLS_OMP(omp parallel for schedule(dynamic, 64) if (n >= kParallelMinHeavyItems))
+        SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 64) if (n >= kParallelMinHeavyItems))
         for (int i = 0; i < n; i++) wallSide[walls[i]] = static_cast<int8_t>(side(walls[i], std::numeric_limits<double>::infinity()));
     }
     const auto sideOfWall = [&](uint32_t v) { return static_cast<int>(wallSide[v]); };
@@ -306,7 +306,7 @@ SignField SignFieldFromDistance(const IntrinsicTriangulation &tri, const std::ve
         }
         const int n = static_cast<int>(near.size());
         std::vector<int8_t> sides(near.size());
-        SPRINGLS_OMP(omp parallel for schedule(dynamic, 64) if (n >= kParallelMinHeavyItems))
+        SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 64) if (n >= kParallelMinHeavyItems))
         for (int i = 0; i < n; i++) sides[i] = static_cast<int8_t>(side(near[i], params.correction));
         for (int i = 0; i < n; i++) {
             if (sides[i] != 0) sign[near[i]] = sides[i];

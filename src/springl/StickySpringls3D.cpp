@@ -1161,7 +1161,7 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
     };
     std::vector<std::vector<Correspondence>> corresponding(C);
     const int E = static_cast<int>(edges.size());
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 256) if (E >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 256) if (E >= kParallelMinHeavyItems))
     for (int i = 0; i < E; i++) {
         const uint32_t v = edges[i];  // every included corner starts one edge
         const uint32_t n = m.vertexSpringl[v];
@@ -1570,7 +1570,7 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
         std::vector<uint8_t> troubled(V, 0);
         {
             const auto none2 = [](auto, auto) {};
-            SPRINGLS_OMP(omp parallel for schedule(dynamic, 1024) if (V >= kParallelMinLightItems))
+            SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 1024) if (V >= kParallelMinLightItems))
             for (int v = 0; v < V; v++) troubled[v] = checkVertex(static_cast<uint32_t>(v), none2, none2, none2) > 0 ? 1 : 0;
         }
         for (int v = 0; v < V; v++) {
@@ -1702,7 +1702,7 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
         std::vector<Vec3> placed = welded;   // after the lines (step c clusters from here)
         std::vector<float> reachOf(V, 0.0f);
         std::vector<uint8_t> onLines(V, 0);  // 1: one line, 2: a corner
-        SPRINGLS_OMP(omp parallel for schedule(dynamic, 256) if (V >= kParallelMinLightItems))
+        SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 256) if (V >= kParallelMinLightItems))
         for (int v = 0; v < V; v++) {
             if (openAt[v].empty() || settled[v]) continue;
             const Vec3 &p = welded[v];
@@ -1762,7 +1762,7 @@ StickySpringls StitchSpringls(const Manifold3D &m, const StickyOptions &options,
             clusterRadius[v] = std::min(reachOf[v], 0.5f * shortest);
         }
         std::vector<std::vector<std::pair<float, uint32_t>>> near(V);  // (distance squared, other vertex > v)
-        SPRINGLS_OMP(omp parallel for schedule(dynamic, 256) if (V >= kParallelMinLightItems))
+        SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 256) if (V >= kParallelMinLightItems))
         for (int v = 0; v < V; v++) {
             if (clusterRadius[v] <= 0.0f) continue;
             const uint32_t sv = m.vertexSpringl[openAt[v][0]];

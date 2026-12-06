@@ -235,7 +235,7 @@ bool CollapsePass(TriangleSurface &mesh, const Tables &tables, const RemeshParam
     };
     const int K = static_cast<int>(keys.size());
     std::vector<Collapse> ops(K);
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 64) if (K >= kParallelMinLightItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 64) if (K >= kParallelMinLightItems))
     for (int k = 0; k < K; k++) {
         Collapse &op = ops[k];
         uint32_t a = KeyLow(keys[k].second), b = KeyHigh(keys[k].second);
@@ -462,7 +462,7 @@ bool RemeshCharts(TriangleSurface &mesh, const RemeshParams &params)
     std::fill(removed.begin(), removed.begin() + static_cast<std::ptrdiff_t>(F0), 0);
     std::atomic<size_t> nextV(V0), nextF(F0);
     std::atomic<bool> changed(false);
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 1))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 1))
     for (int c = 0; c < charts; c++) {
         const std::vector<uint32_t> &own = chartFaces[c];
         if (own.empty()) continue;

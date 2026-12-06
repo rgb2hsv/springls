@@ -41,7 +41,7 @@ void SpringlSignField2D::build(const SignFieldInput &input, const SignFieldParam
     // capsules (U <= r) are walls. Samples farther out keep U = their reach.
     std::vector<float> U(N), reach(N);
     std::vector<uint8_t> wall(N, 0);
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 1024) if (N >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 1024) if (N >= kParallelMinHeavyItems))
     for (int n = 0; n < N; n++) {
         const Vec2 q = position(n);
         const float r = bandRadius(q);

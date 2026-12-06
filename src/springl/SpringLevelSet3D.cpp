@@ -530,7 +530,7 @@ void SpringLevelSet3D::updateUnsignedLevelSet(float maxDistance, const std::func
     if (tree.empty()) return;
     const std::vector<Vec3i> &active = mBand.active();
     const int AS = static_cast<int>(active.size());
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 256) if (AS >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 256) if (AS >= kParallelMinHeavyItems))
     for (int i = 0; i < AS; i++) {
         const Vec3i p = active[i];
         if (std::abs(phi(p)) <= kUnsignedBand) mUnsignedLevelSet(p) = tree.distance(p.cast<float>(), maxDistance);

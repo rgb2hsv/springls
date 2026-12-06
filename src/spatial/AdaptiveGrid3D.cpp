@@ -565,7 +565,7 @@ void AdaptiveGrid3D::evolve(int iterations, float curvatureWeight, const Velocit
     std::vector<std::array<float, kNodeCount>> next(active.size());
     constexpr int kLayers = 3;
     for (int it = 0; it < iterations; it++) {
-        SPRINGLS_OMP(omp parallel for schedule(dynamic, 4) if (A >= kParallelMinBlocks))
+        SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 4) if (A >= kParallelMinBlocks))
         for (int n = 0; n < A; n++) {
             const int index = active[n];
             const Block &block = mBlocks[index];
@@ -684,7 +684,7 @@ int AdaptiveGrid3D::correctSigns(const std::function<bool(const Vec3 &, float, f
     const std::vector<int> &active = mActiveLeaves;
     const int A = static_cast<int>(active.size());
     int corrected = 0;
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 4) reduction(+ : corrected) if (A >= kParallelMinBlocks))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 4) reduction(+ : corrected) if (A >= kParallelMinBlocks))
     for (int n = 0; n < A; n++) {
         Block &block = mBlocks[active[n]];
         if (block.isTile()) continue;
@@ -721,7 +721,7 @@ void AdaptiveGrid3D::extractSurface(ElementType type, SurfaceMesh3D &mesh, std::
     };
     const int L = static_cast<int>(mLeaves.size());
     std::vector<std::vector<Edge>> leafEdges(L);
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 4) if (L >= kParallelMinBlocks))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 4) if (L >= kParallelMinBlocks))
     for (int n = 0; n < L; n++) {
         const int leaf = mLeaves[n];
         const Block &block = mBlocks[leaf];

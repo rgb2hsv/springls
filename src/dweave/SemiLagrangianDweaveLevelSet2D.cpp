@@ -55,7 +55,7 @@ void SemiLagrangianDweaveLevelSet2D::evolveGrid()
     std::vector<std::array<float, AdaptiveGrid2D::kNodeCount>> values(leaves.size());
     {
         const auto &blocks = mGrid.blocks();
-        SPRINGLS_OMP(omp parallel for schedule(dynamic, 4) if (L >= kParallelMinBlocks))
+        SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 4) if (L >= kParallelMinBlocks))
         for (int n = 0; n < L; n++) {
             const AdaptiveGrid2D::Block &block = blocks[leaves[n]];
             for (int b = 0; b < AdaptiveGrid2D::kBlockNodes; b++) {

@@ -123,7 +123,7 @@ void AdaptiveSpringLevelSet3D::adaptBand(const std::function<bool(const Block &)
     // sequential (each one changes what keeps the grid balanced for the next).
     const int P = static_cast<int>(parents.size());
     std::vector<uint8_t> anyNear(P, 0);
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 16) if (P >= kParallelMinBlocks))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 16) if (P >= kParallelMinBlocks))
     for (int k = 0; k < P; k++) {
         for (int c : blocks[parents[k]].children) {
             if (near(blocks[c])) {

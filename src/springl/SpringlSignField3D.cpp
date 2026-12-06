@@ -145,7 +145,7 @@ void SpringlSignField3D::build(const SignFieldInput3D &input, const SignFieldPar
     phase.emplace("sign field: unsigned distance");
     std::vector<float> U(L, std::numeric_limits<float>::infinity());
     const float reach = std::max(R, clamp);
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 1024) if (L >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 1024) if (L >= kParallelMinHeavyItems))
     for (int n = 0; n < L; n++) {
         const auto hit = mTree.nearest(mPositions[n], std::nextafter(reach, std::numeric_limits<float>::infinity()));
         if (!hit) continue;
@@ -178,7 +178,7 @@ void SpringlSignField3D::build(const SignFieldInput3D &input, const SignFieldPar
         const auto bucketOf = [&](int n) { return std::clamp(static_cast<int>((1.0f - U[n] / R) * kBuckets), 0, kBuckets - 1); };
         std::vector<std::vector<int>> buckets(kBuckets);
         for (int n : wall) buckets[bucketOf(n)].push_back(n);
-        SPRINGLS_OMP(omp parallel for schedule(dynamic, 1) if (wall.size() >= static_cast<size_t>(kParallelMinHeavyItems)))
+        SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 1) if (wall.size() >= static_cast<size_t>(kParallelMinHeavyItems)))
         for (int k = 0; k < kBuckets; k++) {
             std::sort(buckets[k].begin(), buckets[k].end(), [&](int x, int y) { return U[x] != U[y] ? U[x] > U[y] : x < y; });
         }
@@ -237,7 +237,7 @@ void SpringlSignField3D::floodExterior(const std::vector<int> &coarseLeaves, std
         return isCoarseLeaf(leaf) ? mCoarseNode[leaf] : -1;
     };
     neighbors.assign(static_cast<size_t>(6) * L, -1);
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 4096) if (L >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 4096) if (L >= kParallelMinHeavyItems))
     for (int n = 0; n < L; n++) {
         for (int a = 0; a < 6; a++) neighbors[6 * static_cast<size_t>(n) + a] = neighborNode(n, a);
     }
@@ -286,7 +286,7 @@ void SpringlSignField3D::floodExterior(const std::vector<int> &coarseLeaves, std
         SPRINGLS_OMP(omp parallel if (F >= kParallelMinHeavyItems))
         {
             std::vector<int> local;
-            SPRINGLS_OMP(omp for schedule(dynamic, 1024) nowait)
+            SPRINGLS_OMP(omp for schedule(SPRINGLS_DYNAMIC, 1024) nowait)
             for (int k = 0; k < F; k++) {
                 const int n = frontier[k];
                 if (n < L) {
@@ -340,7 +340,7 @@ void FillGridFromSignField(AdaptiveGrid3D &grid, const SpringlSignField3D &field
     std::vector<float> tileValue(leaves.size(), 0.0f);
     {
         const auto &blocks = grid.blocks();
-        SPRINGLS_OMP(omp parallel for schedule(dynamic, 4) if (L >= kParallelMinBlocks))
+        SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 4) if (L >= kParallelMinBlocks))
         for (int n = 0; n < L; n++) {
             const Block &block = blocks[leaves[n]];
             const Vec3 center = block.origin + Vec3::Constant(0.5f * block.size());

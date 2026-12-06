@@ -93,7 +93,7 @@ void IntrinsicSpringls::ensureCharts(std::vector<uint32_t> faces)
     faces.erase(std::remove_if(faces.begin(), faces.end(), [&](uint32_t f) { return mCharts.count(f) != 0; }), faces.end());
     std::vector<LocalChart> built(faces.size());
     const int n = static_cast<int>(faces.size());
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 4) if (n >= 8))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 4) if (n >= 8))
     for (int i = 0; i < n; i++) built[i].build(mTri, faces[i], kChartDepth);
     for (int i = 0; i < n; i++) mCharts.emplace(faces[i], std::move(built[i]));
 }
@@ -110,7 +110,7 @@ void IntrinsicSpringls::ensureSeedCharts(std::vector<uint32_t> faces, int depth)
                 faces.end());
     std::vector<LocalChart> built(faces.size());
     const int n = static_cast<int>(faces.size());
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 4) if (n >= 8))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 4) if (n >= 8))
     for (int i = 0; i < n; i++) built[i].build(mTri, faces[i], depth);
     for (int i = 0; i < n; i++) mSeedCharts.insert_or_assign(faces[i], std::make_pair(depth, std::move(built[i])));
 }
@@ -214,7 +214,7 @@ std::vector<EdgeCrossing> IntrinsicSpringls::armCrossings() const
     // Per springl, in parallel; concatenated in springl order.
     const int n = static_cast<int>(mSpringls.size());
     std::vector<std::vector<EdgeCrossing>> per(mSpringls.size());
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 64) if (n >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 64) if (n >= kParallelMinHeavyItems))
     for (int s = 0; s < n; s++) {
         for (int e = 0; e < 2; e++) mTri.trace(mSpringls[s].particle, mArms[s][e], &per[s]);
     }
@@ -245,7 +245,7 @@ void IntrinsicSpringls::refineContour()
     }
     const int nv = static_cast<int>(mNearest.size());
     std::vector<std::vector<EdgeCrossing>> bridges(mNearest.size());
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 64) if (nv >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 64) if (nv >= kParallelMinHeavyItems))
     for (int i = 0; i < nv; i++) {
         const int j = mNearest[i];
         if (j < 0) continue;
@@ -767,7 +767,7 @@ double IntrinsicSpringls::advect(double maxStep, double maxTimeStep)
     // Each springl's particle and arm vertexes move on their own (in parallel); then the charts of the
     // particles' new faces (in parallel); then each springl's fit (in parallel).
     std::vector<std::array<TraceResult, 3>> moved(N);
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 16) if (n >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 16) if (n >= kParallelMinHeavyItems))
     for (int i = 0; i < n; i++) {
         const IntrinsicSpringl &s = mSpringls[i];
         moved[i] = {displace(s.particle, k1[i]), displace(s.v0, velocityAt(s.v0, t0)), displace(s.v1, velocityAt(s.v1, t0))};
@@ -777,7 +777,7 @@ double IntrinsicSpringls::advect(double maxStep, double maxTimeStep)
         for (size_t i = 0; i < N; i++) faces[i] = moved[i][0].end.face;
         ensureCharts(std::move(faces));
     }
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 16) if (n >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 16) if (n >= kParallelMinHeavyItems))
     for (int i = 0; i < n; i++) {
         IntrinsicSpringl &s = mSpringls[i];
         const TraceResult &rp = moved[i][0];
@@ -820,7 +820,7 @@ void IntrinsicSpringls::updateNearestNeighbors()
         ensureCharts(std::move(faces));
     }
     const int nv = static_cast<int>(V);
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 32) if (nv >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 32) if (nv >= kParallelMinHeavyItems))
     for (int i = 0; i < nv; i++) {
         const SurfacePoint &q = vertex(i);
         const LocalChart &c = chart(q.face);
@@ -858,7 +858,7 @@ void IntrinsicSpringls::relax(double timeStep)
         ensureCharts(std::move(faces));
     }
     const int n = static_cast<int>(N);
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 32) if (n >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 32) if (n >= kParallelMinHeavyItems))
     for (int idx = 0; idx < n; idx++) {
         const IntrinsicSpringl &s = mSpringls[idx];
         Vec2d tangents[2], motion[2];
@@ -890,7 +890,7 @@ void IntrinsicSpringls::relax(double timeStep)
             updated[idx][e] = Vec2d(p.x() * cosa + p.y() * sina, -p.x() * sina + p.y() * cosa);
         }
     }
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 32) if (n >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 32) if (n >= kParallelMinHeavyItems))
     for (int idx = 0; idx < n; idx++) setArms(idx, updated[idx][0], updated[idx][1]);
 }
 
@@ -929,7 +929,7 @@ int IntrinsicSpringls::contract()
         for (size_t s = 0; s < mSpringls.size(); s++) faces[s] = mSpringls[s].particle.face;
         ensureCharts(std::move(faces));
     }
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 32) if (n >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 32) if (n >= kParallelMinHeavyItems))
     for (int s = 0; s < n; s++) {
         const IntrinsicSpringl &sp = mSpringls[s];
         const LocalChart &c = chart(sp.particle.face);
@@ -1019,7 +1019,7 @@ int IntrinsicSpringls::fill()
     }
     const int n = static_cast<int>(segments.size());
     std::vector<double> gaps(segments.size());
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 32) if (n >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 32) if (n >= kParallelMinHeavyItems))
     for (int i = 0; i < n; i++) {
         const IntrinsicCurve &curve = mContour[segments[i].first];
         const size_t k = segments[i].second;

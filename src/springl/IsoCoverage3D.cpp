@@ -141,7 +141,7 @@ std::vector<uint32_t> IsoCoverage3D::cover(const Points3 &X, const std::vector<s
         ForCells(a.cwiseMin(b).cwiseMin(c), a.cwiseMax(b).cwiseMax(c), mCell, [&](int64_t key) { bins[key].push_back(t); });
     }
     const int W = static_cast<int>(which.size());
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 1024) if (W >= kParallelMinHeavyItems))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 1024) if (W >= kParallelMinHeavyItems))
     for (int i = 0; i < W; i++) {
         const Sample &s = mSamples[which[i]];
         const Vec3 s0 = s.point - mReach * s.normal, s1 = s.point + mReach * s.normal;

@@ -93,7 +93,7 @@ std::vector<std::pair<uint32_t, uint32_t>> FindIntersectingPairs(const TriangleS
     SPRINGLS_OMP(omp parallel)
     {
         std::vector<std::pair<uint32_t, uint32_t>> local;
-        SPRINGLS_OMP(omp for schedule(dynamic, 64) nowait)
+        SPRINGLS_OMP(omp for schedule(SPRINGLS_DYNAMIC, 64) nowait)
         for (int c = 0; c < cells; c++) {
             const size_t begin = cellStarts[c], end = cellStarts[c + 1];
             for (size_t i = begin; i < end; i++) {

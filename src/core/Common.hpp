@@ -56,6 +56,16 @@ inline float SegmentDistanceSqr(const Vec2 &a, const Vec2 &b, const Vec2 &p, Vec
 #else
 #define SPRINGLS_OMP(...)
 #endif
+// Dynamic schedule kind for SPRINGLS_OMP: schedule(SPRINGLS_DYNAMIC, 64). Since OpenMP 5.0 a bare `dynamic` is
+// nonmonotonic, which LLVM's libomp runs with its work-stealing dispatcher; that dispatcher aborts with an
+// assertion (kmp_dispatch.cpp, "vnew.p.ub * (UT)chunk <= trip") in the intrinsic springls loops on libomp 21/22
+// with more than two threads. Ask for monotonic dynamic scheduling explicitly. MSVC implements OpenMP 2.0, where
+// dynamic is already monotonic, and its front end does not take the 4.5 modifier.
+#ifdef _MSC_VER
+#define SPRINGLS_DYNAMIC dynamic
+#else
+#define SPRINGLS_DYNAMIC monotonic : dynamic
+#endif
 // Minimum loop sizes for a parallel region; below these the fork/join cost outweighs the work.
 constexpr int kParallelMinLightItems = 16384;  // a few arithmetic operations per item
 constexpr int kParallelMinHeavyItems = 256;    // a spatial query or full stencil per item
@@ -80,11 +90,11 @@ void ParallelSort(It begin, It end, Less less = Less(), bool parallel = true)
         return;
     }
     const std::ptrdiff_t chunks = (n + kChunk - 1) / kChunk;
-    SPRINGLS_OMP(omp parallel for schedule(dynamic, 1))
+    SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 1))
     for (std::ptrdiff_t c = 0; c < chunks; c++) std::sort(begin + c * kChunk, begin + std::min(n, (c + 1) * kChunk), less);
     for (std::ptrdiff_t width = kChunk; width < n; width *= 2) {
         const std::ptrdiff_t pairs = (n + 2 * width - 1) / (2 * width);
-        SPRINGLS_OMP(omp parallel for schedule(dynamic, 1))
+        SPRINGLS_OMP(omp parallel for schedule(SPRINGLS_DYNAMIC, 1))
         for (std::ptrdiff_t p = 0; p < pairs; p++) {
             const std::ptrdiff_t lo = p * 2 * width, mid = std::min(n, lo + width), hi = std::min(n, lo + 2 * width);
             if (mid < hi) std::inplace_merge(begin + lo, begin + mid, begin + hi, less);
