@@ -243,3 +243,117 @@ TEST(cvt_charts_fill_sets_count)
     }
     CHECK(counts[0] > counts[1] && counts[1] > counts[2]);
 }
+
+namespace
+{
+double MeanEdge(const TriangleSurface &mesh)
+{
+    double sum = 0.0;
+    for (const auto &t : mesh.triangles)
+        for (int e = 0; e < 3; e++) sum += (mesh.vertexes[t[e]] - mesh.vertexes[t[(e + 1) % 3]]).norm();
+    return mesh.triangles.empty() ? 0.0 : sum / (3.0 * double(mesh.triangles.size()));
+}
+// An n x n grid of unit squares in z = 0, two triangles each, facing +z: an open sheet.
+TriangleSurface Grid(int n)
+{
+    TriangleSurface mesh;
+    for (int j = 0; j <= n; j++)
+        for (int i = 0; i <= n; i++) mesh.vertexes.push_back(Vec3(float(i), float(j), 0.0f));
+    const auto at = [n](int i, int j) { return static_cast<uint32_t>(j * (n + 1) + i); };
+    for (int j = 0; j < n; j++)
+        for (int i = 0; i < n; i++) {
+            mesh.triangles.push_back({at(i, j), at(i + 1, j), at(i + 1, j + 1)});
+            mesh.triangles.push_back({at(i, j), at(i + 1, j + 1), at(i, j + 1)});
+        }
+    mesh.faceRegion.assign(mesh.triangles.size(), 0);
+    return mesh;
+}
+double Area(const TriangleSurface &mesh)
+{
+    double area = 0.0;
+    for (const auto &t : mesh.triangles) area += 0.5 * (mesh.vertexes[t[1]] - mesh.vertexes[t[0]]).cross(mesh.vertexes[t[2]] - mesh.vertexes[t[0]]).norm();
+    return area;
+}
+// Vertexes where three or more charts meet.
+std::vector<Vec3> Junctions(const TriangleSurface &mesh)
+{
+    std::vector<std::set<int>> charts(mesh.vertexes.size());
+    for (size_t f = 0; f < mesh.triangles.size(); f++)
+        for (uint32_t v : mesh.triangles[f]) charts[v].insert(mesh.faceRegion[f]);
+    std::vector<Vec3> out;
+    for (size_t v = 0; v < charts.size(); v++)
+        if (charts[v].size() >= 3) out.push_back(mesh.vertexes[v]);
+    return out;
+}
+}  // namespace
+
+// Decimating a fine sphere to four times its edge: one pass applies a maximal set of collapses (claimed in rounds),
+// not only the ones that won every claim at the first try.
+TEST(remesh_collapses_a_maximal_set_per_pass)
+{
+    TriangleSurface mesh = SphereMesh(Vec3(0, 0, 0), 4.0f, 5);
+    const size_t before = mesh.triangles.size();
+    RemeshParams params;
+    params.targetEdge = 4.0f * static_cast<float>(MeanEdge(mesh));
+    params.passes = 1;
+    CHECK(RemeshSurface(mesh, params));
+    std::printf("  one pass: %zu -> %zu triangles\n", before, mesh.triangles.size());
+    // A maximal set: each collapse claims the rings of both ends (about ten vertexes), so at most about one vertex
+    // in twelve goes, and with it about 8% of the triangles; the first claims alone took about 1%.
+    CHECK(mesh.triangles.size() < 0.95 * double(before));
+    CHECK(Closed(mesh) && Outward(mesh));
+}
+
+// An open sheet coarsened to three times its edge keeps its outline: a vertex on the open border never moves (an
+// interior edge to it collapses onto it).
+TEST(remesh_keeps_open_borders)
+{
+    TriangleSurface mesh = Grid(30);
+    const size_t before = mesh.triangles.size();
+    RemeshParams params;
+    params.targetEdge = 3.0f;
+    params.passes = 12;
+    RemeshSurface(mesh, params);
+    std::printf("  %zu -> %zu triangles, area %.2f (900)\n", before, mesh.triangles.size(), Area(mesh));
+    CHECK(mesh.triangles.size() * 2 < before);
+    CHECK(std::abs(Area(mesh) - 900.0) < 1e-3 * 900.0);
+}
+
+// Coarsening chart by chart: the borders between charts are coarsened along themselves as meshlet-optimizer coarsens
+// its regions' (SimplifyChartBorders), so every chart corner (a vertex three or more charts share) stays where it
+// was, every chart stays one piece, and the border edges grow about as long as the charts' inner edges.
+TEST(remesh_by_charts_coarsens_borders_along_them)
+{
+    TriangleSurface mesh = SphereMesh(Vec3(0, 0, 0), 4.0f, 5);
+    CvtChartParams chartParams;
+    chartParams.maxTrianglesPerChart = 2048;
+    mesh.faceRegion = SegmentCvtCharts(mesh.vertexes, mesh.triangles, chartParams);
+    const std::vector<Vec3> corners = Junctions(mesh);
+    const size_t before = mesh.triangles.size();
+    RemeshParams params;
+    params.targetEdge = 3.0f * static_cast<float>(MeanEdge(mesh));
+    // Called again and again, as mesh tracking does: a chart's inside stops coarsening at its dense border, which then
+    // coarsens toward it.
+    for (int round = 0; round < 4; round++) RemeshSurfaceByCharts(mesh, params);
+    CHECK(Closed(mesh) && Outward(mesh));
+    CHECK(ChartsConnected(mesh, mesh.faceRegion));
+    std::set<std::array<float, 3>> at;
+    for (const Vec3 &p : mesh.vertexes) at.insert({p.x(), p.y(), p.z()});
+    size_t kept = 0;
+    for (const Vec3 &p : corners) kept += at.count({p.x(), p.y(), p.z()});
+    double border = 0.0;
+    int borderEdges = 0;
+    std::map<std::pair<uint32_t, uint32_t>, std::vector<int>> edges;
+    for (size_t f = 0; f < mesh.triangles.size(); f++)
+        for (int e = 0; e < 3; e++) edges[std::minmax(mesh.triangles[f][e], mesh.triangles[f][(e + 1) % 3])].push_back(mesh.faceRegion[f]);
+    for (const auto &[e, charts] : edges)
+        if (charts.size() == 2 && charts[0] != charts[1]) {
+            border += (mesh.vertexes[e.first] - mesh.vertexes[e.second]).norm();
+            borderEdges++;
+        }
+    std::printf("  %zu -> %zu triangles; %zu of %zu chart corners kept; border edges %.3f long, inner %.3f (target %.3f)\n", before,
+                mesh.triangles.size(), kept, corners.size(), border / borderEdges, MeanEdge(mesh), params.targetEdge);
+    CHECK(kept == corners.size());
+    CHECK(border / borderEdges > 0.8 * MeanEdge(mesh));  // the borders as coarse as the insides
+    CHECK(mesh.triangles.size() * 2 < before);
+}

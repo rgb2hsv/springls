@@ -1,4 +1,5 @@
 #include <lod/AdaptiveRemesh3D.hpp>
+#include <lod/ChartBorders.hpp>
 
 #include <core/Common.hpp>
 
@@ -221,7 +222,14 @@ bool CollapsePass(TriangleSurface &mesh, const Tables &tables, const RemeshParam
     Sort(params.parallel, keys.begin(), keys.end());  // shortest first
     const std::vector<uint8_t> *frozen = params.frozen;
 
+    // A vertex on an open edge (one triangle) stays, as one on a region border does: an open border keeps its shape.
+    std::vector<uint8_t> open(mesh.vertexes.size(), 0);
+    for (size_t e = 0; e < tables.edgeCount(); e++) {
+        const auto halves = tables.edge(e);
+        if (halves.size() == 1) open[KeyLow(halves[0].key)] = open[KeyHigh(halves[0].key)] = 1;
+    }
     const auto onBorder = [&](uint32_t v) {
+        if (open[v]) return true;
         if (!params.keepRegionBorders) return false;
         const auto faces = tables.ring(v);
         return std::any_of(faces.begin(), faces.end(), [&](uint32_t f) { return mesh.faceRegion[f] != mesh.faceRegion[faces.front()]; });
@@ -267,7 +275,7 @@ bool CollapsePass(TriangleSurface &mesh, const Tables &tables, const RemeshParam
         const bool borderEdge = params.keepRegionBorders && mesh.faceRegion[e0] != mesh.faceRegion[e1];
         Vec3 target;
         if (borderA && borderB) {
-            if (!borderEdge) continue;
+            if (!borderEdge || !params.collapseAlongRegionBorders) continue;
             target = 0.5f * (mesh.vertexes[a] + mesh.vertexes[b]);
         } else if (borderA) {
             target = mesh.vertexes[a];
@@ -288,29 +296,52 @@ bool CollapsePass(TriangleSurface &mesh, const Tables &tables, const RemeshParam
                 if (after.dot(before) <= 0.0f || after.norm() < 1e-3f * before.norm()) ok = false;
             }
         }
+        // Nor may it leave an edge longer than the split limit: nothing would split it after the last pass, and a split
+        // would undo the collapse.
+        const float longEdge = params.splitRatio * params.targetEdge;
+        for (const auto *n : {&na, &nb}) {
+            for (uint32_t v : *n) ok &= (mesh.vertexes[v] - target).norm() <= longEdge;
+        }
         if (!ok) continue;
         op = {a, b, target, target != mesh.vertexes[a], e0, e1, true};
     }
-    Claims vertexes(mesh.vertexes.size());
-    SPRINGLS_OMP(omp parallel for if (K >= kParallelMinLightItems))
-    for (int k = 0; k < K; k++) {
-        if (!ops[k].valid) continue;
+    // Claims in rounds: a collapse that holds every vertex it claims wins; its vertexes are then
+    // taken, and the collapses touching none of them claim again, until a round has no new winner. One round leaves
+    // most collapses out (one that lost a claim to a collapse that lost elsewhere waits for the next pass); the rounds
+    // make the set maximal. Collapses with disjoint claims change disjoint triangles, so the checks above still hold.
+    const auto claimed = [&](int k, const auto& visit) {
         for (uint32_t v : {ops[k].a, ops[k].b}) {
             for (uint32_t f : tables.ring(v)) {
-                for (uint32_t u : tris[f]) vertexes.claim(u, static_cast<uint32_t>(k));
+                for (uint32_t u : tris[f]) visit(u);
             }
         }
+    };
+    std::vector<uint8_t> taken(mesh.vertexes.size(), 0);
+    std::vector<int> active, winners;
+    for (int k = 0; k < K; k++) {
+        if (ops[k].valid) active.push_back(k);
     }
-    std::vector<int> winners;
-    for (int k = 0; k < K; k++) {
-        if (!ops[k].valid) continue;
-        bool all = true;
-        for (uint32_t v : {ops[k].a, ops[k].b}) {
-            for (uint32_t f : tables.ring(v)) {
-                for (uint32_t u : tris[f]) all &= vertexes.holds(u, static_cast<uint32_t>(k));
-            }
+    while (!active.empty()) {
+        Claims vertexes(mesh.vertexes.size());
+        const int A = static_cast<int>(active.size());
+        SPRINGLS_OMP(omp parallel for if (A >= kParallelMinLightItems))
+        for (int i = 0; i < A; i++) claimed(active[i], [&](uint32_t u) { vertexes.claim(u, static_cast<uint32_t>(active[i])); });
+        std::vector<int> won;
+        for (int k : active) {
+            bool all = true;
+            claimed(k, [&](uint32_t u) { all &= vertexes.holds(u, static_cast<uint32_t>(k)); });
+            if (all) won.push_back(k);
         }
-        if (all) winners.push_back(k);
+        if (won.empty()) break;
+        for (int k : won) claimed(k, [&](uint32_t u) { taken[u] = 1; });
+        winners.insert(winners.end(), won.begin(), won.end());
+        std::vector<int> next;
+        for (int k : active) {
+            bool free = true;
+            claimed(k, [&](uint32_t u) { free &= !taken[u]; });
+            if (free) next.push_back(k);
+        }
+        active.swap(next);
     }
     if (winners.empty()) return false;
     std::vector<uint8_t> removed(tris.size(), 0);
@@ -386,6 +417,8 @@ bool FlipPass(TriangleSurface &mesh, const Tables &tables, const RemeshParams &p
         if (c == d || tables.hasEdge(EdgeKey(c, d))) return;
         if (frozen && pinned[c] && pinned[d]) return;
         const Vec3 &pa = mesh.vertexes[a], &pb = mesh.vertexes[b], &pc = mesh.vertexes[c], &pd = mesh.vertexes[d];
+        // No new edge longer than the split limit (nothing would split it after the last pass).
+        if ((pc - pd).norm() > params.splitRatio * params.targetEdge) return;
         const float before = std::min(MinAngle(pa, pb, pc), MinAngle(pb, pa, pd));
         const float after = std::min(MinAngle(pa, pd, pc), MinAngle(pd, pb, pc));
         const Vec3 normal = Normal(pa, pb, pc).normalized() + Normal(pb, pa, pd).normalized();
@@ -582,12 +615,16 @@ bool RemeshSurfaceByCharts(TriangleSurface &mesh, const RemeshParams &params)
     if (mesh.faceRegion.size() != F) mesh.faceRegion.resize(F, 0);
     if (F == 0 || *std::min_element(mesh.faceRegion.begin(), mesh.faceRegion.end()) < 0) return RemeshSurface(mesh, params);
     bool changed = RemeshCharts(mesh, params);
-    // Then the band along the chart borders, by independent sets over the whole mesh, borders remeshed like any
-    // other edges: each triangle keeps the chart of the triangle it replaces, so the borders follow the remeshing.
+    // Then the chart borders, coarsened along themselves as meshlet-optimizer coarsens its regions' (chart corners
+    // and the borders' course kept), and the band along them, by independent sets over the whole mesh with the
+    // borders kept (no flip across one, no collapse along one; a long border edge is split): it evens out the
+    // triangles beside the coarsened borders.
+    changed |= SimplifyChartBorders(mesh);
     std::vector<uint8_t> frozen = FrozenAwayFromChartBorders(mesh);
     RemeshParams band = params;
     band.frozen = &frozen;
-    band.keepRegionBorders = false;
+    band.keepRegionBorders = true;
+    band.collapseAlongRegionBorders = false;
     changed |= RemeshSurface(mesh, band);
     return changed;
 }
