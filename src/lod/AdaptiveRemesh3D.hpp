@@ -8,7 +8,9 @@
 // candidates then claim what they would change (the faces of a split edge; the vertexes of the one-rings of a
 // collapse's two ends; the four vertexes of a flip) in order of priority (longest split first, shortest collapse
 // first, largest flip gain first) with atomic minimums, and every candidate that holds all its claims is applied
-// at once, in parallel. Edges and vertex rings come from tables rebuilt by sorting (no hash maps).
+// at once, in parallel. Collapses claim in rounds: the ones that touch no winner's vertexes claim again
+// until a round has no new winner, so a pass applies a maximal set of them. A vertex on an open border (an edge
+// with one triangle) stays where it is, as one on a region border does. Edges and vertex rings come from tables rebuilt by sorting (no hash maps).
 #include <lod/TriangleSurface3D.hpp>
 
 #include <functional>
@@ -26,6 +28,9 @@ struct RemeshParams {
     // false: regions are only carried along (every triangle keeps the region of the triangle it replaces), and
     // borders are remeshed like any other edge.
     bool keepRegionBorders = true;
+    // With keepRegionBorders, false also leaves the border edges alone (no collapse along one; RemeshSurfaceByCharts
+    // coarsens them with SimplifyChartBorders).
+    bool collapseAlongRegionBorders = true;
     // When set (one flag per triangle, kept in step with the triangles): operations that would change a frozen
     // triangle, or move or remove a vertex of one, are skipped.
     std::vector<uint8_t> *frozen = nullptr;
@@ -47,8 +52,10 @@ bool RemeshSurface(TriangleSurface &mesh, const RemeshParams &params, const Reme
 // The same, chart by chart. The charts are the regions (mesh.faceRegion, e.g. from SegmentCvtCharts) and are
 // kept: triangles made from a chart's triangles join it. First every chart is cut out with the ring of triangles
 // around it (frozen, so the chart's border stays as it is), remeshed on its own thread and written back, all
-// charts at once; then the band of triangles along the chart borders is remeshed by independent sets, the rest
-// frozen, with the borders remeshed like any other edge (keepRegionBorders false): every triangle keeps the chart
-// of the triangle it replaces, so the borders move with the remeshing. No hooks; returns whether anything changed.
+// charts at once; then the chart borders are coarsened along themselves as meshlet-optimizer coarsens its regions'
+// (SimplifyChartBorders: chart corners and the borders' course kept); then the band of triangles along the borders
+// is remeshed by independent sets, the rest frozen, the borders kept (no flip across one, no collapse along one;
+// a long border edge is split). No hooks; vertexes no triangle uses may be dropped (indexes change). Returns
+// whether anything changed.
 bool RemeshSurfaceByCharts(TriangleSurface &mesh, const RemeshParams &params);
 }  // namespace springls
